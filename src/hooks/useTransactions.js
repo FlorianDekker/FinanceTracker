@@ -2,6 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { claimStatusOf, isPartialClaim } from '../utils/claims'
 import { recordEvent } from '../utils/merchantLearning'
+import { refreshBatchTotals } from './useClaims'
 
 export function useTransactions(year, month) {
   return useLiveQuery(async () => {
@@ -30,7 +31,10 @@ export async function updateTransaction(id, changes) {
  * die bon moet zijn koppeling kwijtraken, anders wijst hij naar een     *
  * transactie die niet meer bestaat. `claimBatchId`/`tripId` staan op de *
  * rij zelf en komen dus vanzelf terug zodra je de hele rij herstelt.    *
+ * Een ingediende batch rekent daarbij zijn verwachte totaal opnieuw uit. *
  * ------------------------------------------------------------------ */
+
+const DELETE_SCOPE = () => [db.transactions, db.receipts, db.receiptItems, db.claimBatches]
 
 // Zelfde statusbepaling als (niet-geëxporteerd) statusVoor() in useReceipts.js:
 // zonder gekoppelde transactie is een bon 'new' (nog niet uitgelezen), 'review'
@@ -58,11 +62,12 @@ async function relinkReceiptFor(tx) {
 
 /** Verwijdert de transactie en geeft de volledige rij terug (voor de undo-toast). */
 export async function deleteTransaction(id) {
-  return db.transaction('rw', db.transactions, db.receipts, db.receiptItems, async () => {
+  return db.transaction('rw', DELETE_SCOPE(), async () => {
     const tx = await db.transactions.get(id)
     if (!tx) return null
     await unlinkReceiptFor(tx)
     await db.transactions.delete(id)
+    await refreshBatchTotals([tx.claimBatchId])
     return tx
   })
 }
@@ -75,10 +80,11 @@ export async function restoreTransaction(tx) {
 
 /** Verwijdert meerdere transacties in één keer; geeft de volledige rijen terug. */
 export async function bulkDeleteTransactions(ids) {
-  return db.transaction('rw', db.transactions, db.receipts, db.receiptItems, async () => {
+  return db.transaction('rw', DELETE_SCOPE(), async () => {
     const txs = (await db.transactions.bulkGet(ids)).filter(Boolean)
     for (const tx of txs) await unlinkReceiptFor(tx)
     if (txs.length) await db.transactions.bulkDelete(txs.map(tx => tx.id))
+    await refreshBatchTotals(txs.map(tx => tx.claimBatchId))
     return txs
   })
 }
@@ -86,9 +92,10 @@ export async function bulkDeleteTransactions(ids) {
 /** Zet meerdere eerder verwijderde transacties terug, met hun oorspronkelijke id's. */
 export async function restoreTransactions(txs) {
   if (!txs?.length) return
-  await db.transaction('rw', db.transactions, db.receipts, db.receiptItems, async () => {
+  await db.transaction('rw', DELETE_SCOPE(), async () => {
     await db.transactions.bulkPut(txs)
     for (const tx of txs) await relinkReceiptFor(tx)
+    await refreshBatchTotals(txs.map(tx => tx.claimBatchId))
   })
 }
 

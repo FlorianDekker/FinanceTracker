@@ -6,8 +6,8 @@ import { CategoryPicker } from '../categories/CategoryPicker'
 import { CategoryChoiceRow } from './RejectClaimSheet'
 import { useRejectSuggestions } from '../../hooks/useRejectSuggestions'
 import { euro, fmtDate, fmtTimestamp } from '../../utils/formatters'
-import { amountsMatch, claimStatusOf, isPartialClaim, round2, sumAmount } from '../../utils/claims'
-import { closeBatchWithPayout, useBatchItems, useSubmittedBatches } from '../../hooks/useClaims'
+import { amountsMatch, batchExpectedTotal, claimStatusOf, isPartialClaim, round2, sumAmount } from '../../utils/claims'
+import { closeBatchWithPayout, useBatchItems, usePayoutForBatch, useSubmittedBatches } from '../../hooks/useClaims'
 
 const DAGEN = 90
 
@@ -37,6 +37,8 @@ export function LinkPayoutSheet({ batch: startBatch = null, transaction: startTx
 
   const batches = useSubmittedBatches()
   const items = useBatchItems(batch?.id ?? null)
+  // Een eerder (los) gekoppelde uitbetaling van deze batch, als die er is.
+  const bestaandePayout = usePayoutForBatch(batch?.id ?? null)
   // Voorstellen voor items die nog op Voorschot of in de restbak staan; welke
   // items straks afgekeurd worden weten we hier nog niet, dus we rekenen ze
   // allemaal door (een batch telt een handvol regels).
@@ -48,7 +50,9 @@ export function LinkPayoutSheet({ batch: startBatch = null, transaction: startTx
     null,
   )
 
-  const expected = round2(batch?.expectedTotal ?? sumAmount(items ?? []))
+  // Afgeleid uit wat er nú in de batch zit, niet uit de momentopname van het
+  // indienen: na "Later", heropenen of een verwijderd item klopt die niet meer.
+  const expected = items ? batchExpectedTotal(items) : round2(batch?.expectedTotal ?? 0)
   const paid = round2(tx?.amount ?? 0)
   const diff = round2(expected - paid)
   const exact = amountsMatch(paid, expected)
@@ -153,6 +157,13 @@ export function LinkPayoutSheet({ batch: startBatch = null, transaction: startTx
   }
 
   async function finish() {
+    // Hangt er al een andere bijschrijving als uitbetaling aan deze batch, dan
+    // gaat die eerst los (en telt weer als gewone bijschrijving).
+    const vervangt = bestaandePayout && bestaandePayout.id !== tx.id
+    if (vervangt && !window.confirm(
+      `Aan "${batch.name}" hangt al een uitbetaling (${euro(bestaandePayout.amount)} op ${fmtDate(bestaandePayout.date)}). ` +
+      'Die wordt losgekoppeld en telt weer als gewone bijschrijving. Doorgaan?'
+    )) return
     setBusy(true)
     setError(null)
     try {
@@ -162,6 +173,7 @@ export function LinkPayoutSheet({ batch: startBatch = null, transaction: startTx
         rejections: phase === 'compare' ? [] : rejections,
         deferred: phase === 'compare' ? [] : deferred,
         note: noteFor(),
+        replacePayout: !!vervangt,
       })
       onDone?.()
       onClose()
@@ -239,17 +251,22 @@ export function LinkPayoutSheet({ batch: startBatch = null, transaction: startTx
                 {euro(unpaidTotal)} van {euro(diff)}
               </span>
             </div>
-            {!passend && unpaid.length > 0 && (
+            {!passend && (
               <p className="text-[11px] text-muted mb-2">
-                Er blijft {euro(Math.abs(rest))} over. Sluit je toch af, dan komt dat verschil als notitie op de batch.
+                {unpaid.length > 0
+                  ? `Er blijft ${euro(Math.abs(rest))} over. Sluit je toch af, dan komt dat verschil als notitie op de batch.`
+                  : `Niets aangevinkt: sluit je toch af, dan gelden alle declaraties als betaald en komt het verschil van ${euro(Math.abs(rest))} als notitie op de batch.`}
               </p>
             )}
+            {error && <p className="text-xs text-red mb-2">{error}</p>}
             <button
-              onClick={() => setPhase('categorize')}
-              disabled={unpaid.length === 0}
+              // Niets aangevinkt hoeft geen doodlopende weg te zijn: dan valt er
+              // niets te categoriseren en sluiten we meteen af.
+              onClick={unpaid.length === 0 ? finish : () => setPhase('categorize')}
+              disabled={busy}
               className="w-full btn-accent rounded-2xl py-3.5 text-base disabled:opacity-40"
             >
-              {passend ? 'Verder' : 'Toch afsluiten'}
+              {busy ? 'Afsluiten…' : unpaid.length === 0 ? (exact ? 'Afsluiten' : 'Toch afsluiten') : passend ? 'Verder' : 'Toch afsluiten'}
             </button>
           </div>
         }

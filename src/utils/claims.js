@@ -92,6 +92,32 @@ export function isPartialClaim(tx) {
 }
 
 /**
+ * Is deze deeldeclaratie een synthetische rij (aangemaakt door "Bedrag uit
+ * categorie declareren") of een echte bijschrijving van de bank die je in het
+ * transactieformulier als deeldeclaratie markeerde? Alleen een synthetische
+ * rij mag bij "toch geen declaratie" verdwijnen; een echte bankregel verliest
+ * alleen zijn markering.
+ *
+ * Nieuwe rijen dragen een vlag: `synthetic: true` (PartialClaimSheet) of
+ * `synthetic: false`. Oudere rijen hebben die vlag niet; dan geldt deze
+ * heuristiek:
+ *   - `balance` of `account` op de rij → echt. Die velden zet alleen de
+ *     bankimport (zie `makeTransaction` in utils/parsers/common.js).
+ *   - anders → synthetisch.
+ * `importedAt` zegt bewust níets: `addTransaction` zet dat veld ook op elke
+ * handmatige rij, dus ook op de synthetische uit PartialClaimSheet. Een
+ * handmatig ingevoerde (dus niet-geïmporteerde) correctie zonder vlag geldt
+ * daarmee als synthetisch; die verdwijnt via `deleteTransaction` en is met de
+ * undo-toast terug te halen.
+ */
+export function isSyntheticPartialClaim(tx) {
+  if (!isPartialClaim(tx)) return false
+  if (tx.synthetic === true) return true
+  if (tx.synthetic === false) return false
+  return tx.balance == null && !tx.account
+}
+
+/**
  * Loopt er nog een vergoeding op deze uitgave (open/ingediend/uitbetaald)?
  * Zo ja: de uitgave is niet van jou en telt nergens mee.
  *
@@ -186,13 +212,32 @@ export function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100
 }
 
-/** Bedragen gelden als gelijk zodra ze binnen een cent van elkaar liggen. */
+/** Een bedrag in hele centen (afgerond), zodat vergelijken niet van floats afhangt. */
+export function toCents(n) {
+  return Math.round((Number(n) || 0) * 100)
+}
+
+/**
+ * Bedragen gelden als gelijk als ze in hele centen exact gelijk zijn. Bewust
+ * géén tolerantie van een cent: met floats was die inconsistent (100,01 tegen
+ * 100,00 viel erbuiten, 35,36 tegen 35,35 erbinnen).
+ */
 export function amountsMatch(a, b) {
-  return Math.abs(round2(a) - round2(b)) <= 0.01
+  return toCents(a) === toCents(b)
 }
 
 export function sumAmount(txs) {
   return round2((txs ?? []).reduce((s, tx) => s + (tx?.amount ?? 0), 0))
+}
+
+/**
+ * Het verwachte totaal van een ingediende batch, afgeleid uit wat er nú in
+ * zit. `expectedTotal` op de batch is daar alleen een opgeslagen kopie van;
+ * `refreshBatchTotals` in useClaims houdt die bij na heropenen, uit de batch
+ * halen, verwijderen en een bedragwijziging.
+ */
+export function batchExpectedTotal(items) {
+  return sumAmount((items ?? []).filter(isClaim))
 }
 
 /** Is deze open declaratie over de termijn heen (dus niet meer in te dienen)? */
