@@ -15,22 +15,24 @@ import { euro, euroCompact } from '../../utils/formatters'
 import { tooltipTheme, tickTheme, gridTheme } from '../../utils/theme'
 import { MONTHS } from '../../constants/categories'
 import { useCategories } from '../../hooks/useCategories'
+import { useToday } from '../../hooks/useToday'
+import { gemiddeldeAfgesloten } from '../../utils/chartMath'
 
 ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip, Legend)
 
-const now = new Date()
-
-
 export function TrendsChart({ year }) {
   const data = useYearGrid(year)
+  const today = useToday()
   // Jaaroverzicht: gearchiveerde categorieen moeten zichtbaar blijven.
   const { allCategories, colors } = useCategories()
   const [hidden, setHidden] = useState(new Set())
 
   if (!data) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
-  const { matrix } = data
-  const currentMonth = year === now.getFullYear() ? now.getMonth() : 11
+  const { matrix, monthTotals } = data
+  const currentMonth = year === today.year ? today.month - 1 : 11
+  // Afgesloten maanden in dit jaar: in het lopende jaar niet de huidige maand.
+  const afgesloten = year === today.year ? today.month - 1 : year < today.year ? 12 : 0
   const visibleMonths = MONTHS.slice(0, currentMonth + 1)
   const expenseCats = allCategories.filter(c => c.type === 'expense')
 
@@ -110,7 +112,7 @@ export function TrendsChart({ year }) {
 
   // Top spender stats
   const topCat = ranked[0]
-  const avgMonthly = topCat ? Math.round(topCat.total / (currentMonth + 1)) : 0
+  const gem = topCat ? gemiddeldeAfgesloten(matrix[topCat.key], afgesloten, monthTotals) : null
 
   return (
     <div>
@@ -123,7 +125,7 @@ export function TrendsChart({ year }) {
             {topCat?.icon} {topCat?.label}
           </div>
           <div className="text-sm font-bold tabular-nums mt-0.5 text-muted" style={{ opacity: 0.5 }}>
-            Gem. {euro(avgMonthly)} / maand
+            {gem == null ? 'Nog geen afgesloten maand' : `Gem. ${euro(Math.round(gem))} / maand (afgesloten maanden)`}
           </div>
         </div>
       </div>

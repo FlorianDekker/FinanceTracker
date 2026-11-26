@@ -8,7 +8,9 @@ import {
 } from 'chart.js'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
-import { isCountedExpense } from '../../utils/claims'
+import { isSpending } from '../../utils/spending'
+import { weekdagTotalen } from '../../utils/chartMath'
+import { useCategories } from '../../hooks/useCategories'
 import { euro, euroCompact } from '../../utils/formatters'
 import { tooltipTheme, tickTheme, gridTheme } from '../../utils/theme'
 import { StatCard } from '../ui/StatCard'
@@ -18,30 +20,22 @@ ChartJS.register(BarElement, LinearScale, CategoryScale, Tooltip)
 
 export function WeekdayChart({ year, month }) {
   const prefix = `${year}-${String(month).padStart(2, '0')}`
+  const { catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
 
   const txs = useLiveQuery(
     () => db.transactions
       .where('date').startsWith(prefix)
-      .filter(t => isCountedExpense(t) && t.category !== 'bankoverschrijving')
+      .filter(t => isSpending(t, catMap, transferKey))
       .toArray(),
-    [prefix]
+    [prefix, catMap, transferKey]
   )
 
   if (!txs) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
-  // Group spending by day of week (0=Mon, 6=Sun)
-  const dayTotals = Array(7).fill(0)
-  const dayCounts = Array(7).fill(0)
-  for (const tx of txs) {
-    const d = new Date(tx.date)
-    const dow = (d.getDay() + 6) % 7 // Convert Sun=0 to Mon=0
-    dayTotals[dow] += tx.amount
-    dayCounts[dow]++
-  }
-
+  // Netto per weekdag (retouren verlagen), datum lokaal geparset.
+  const { totals: dayTotals, counts: dayCounts, duurste: maxDay, goedkoopste: minDay } = weekdagTotalen(txs, catMap, transferKey)
   const total = dayTotals.reduce((s, v) => s + v, 0)
-  const maxDay = dayTotals.indexOf(Math.max(...dayTotals))
-  const minDay = dayTotals.indexOf(Math.min(...dayTotals.filter(v => v > 0)))
 
   const accentColor = getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim() || '#1E3A5F'
 
@@ -91,13 +85,13 @@ export function WeekdayChart({ year, month }) {
   return (
     <div>
       <div className="card p-5 mb-4">
-        <StatCard label="Totaal uitgegeven" value={total} delta={`Duurste dag: ${DAYS_NL[maxDay]}`} />
+        <StatCard label="Totaal uitgegeven" value={total} delta={maxDay == null ? 'Nog geen uitgaven' : `Duurste dag: ${DAYS_NL[maxDay]}`} />
         <div className="flex justify-between mt-3">
           <span className="text-[11px] tabular-nums" style={{ color: 'var(--color-muted)' }}>
             {txs.length} transacties
           </span>
           <span className="text-[11px] tabular-nums" style={{ color: 'var(--color-muted)' }}>
-            Goedkoopste: {DAYS_NL[minDay]}
+            Goedkoopste: {minDay == null ? '—' : DAYS_NL[minDay]}
           </span>
         </div>
       </div>

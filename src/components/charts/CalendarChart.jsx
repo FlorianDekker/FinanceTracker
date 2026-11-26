@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
-import { countsInTotals } from '../../utils/claims'
+import { txKind, isSpending } from '../../utils/spending'
+import { useCategories } from '../../hooks/useCategories'
+import { useToday } from '../../hooks/useToday'
 import { euro, fmtDate } from '../../utils/formatters'
 import { TransactionListSheet } from '../transactions/TransactionListSheet'
 import { StatCard } from '../ui/StatCard'
@@ -9,32 +11,38 @@ import { DAYS_NL } from '../../constants/categories'
 
 export function CalendarChart({ year, month }) {
   const [selectedDay, setSelectedDay] = useState(null)
+  const { catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
+  const today = useToday()
 
   const data = useLiveQuery(async () => {
     const prefix = `${year}-${String(month).padStart(2, '0')}`
-    const txs = await db.transactions.where('date').startsWith(prefix).filter(countsInTotals).toArray()
+    const txs = await db.transactions.where('date').startsWith(prefix).toArray()
 
     const daysInMonth = new Date(year, month, 0).getDate()
     const spent = Array(daysInMonth + 1).fill(0)
     const earned = Array(daysInMonth + 1).fill(0)
 
+    // Uitgaven en wat je in een uitgavencategorie terugkreeg (retour,
+    // deeldeclaratie). Salaris en overboekingen horen hier niet: dat is geen
+    // "terugontvangen" (utils/spending.js).
     for (const tx of txs) {
-      if (tx.category === 'bankoverschrijving') continue
+      const kind = txKind(tx, catMap, transferKey)
+      if (kind !== 'expense' && kind !== 'refund') continue
       const day = parseInt(tx.date.slice(8, 10), 10)
       if (day < 1 || day > daysInMonth) continue
-      if (tx.type === 'debit') spent[day] += tx.amount
+      if (kind === 'expense') spent[day] += tx.amount
       else earned[day] += tx.amount
     }
 
     return { daysInMonth, spent, earned }
-  }, [year, month])
+  }, [year, month, catMap, transferKey])
 
   if (!data) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
   const { daysInMonth, spent, earned } = data
-  const now = new Date()
-  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1
-  const todayDay = isCurrentMonth ? now.getDate() : null
+  const isCurrentMonth = year === today.year && month === today.month
+  const todayDay = isCurrentMonth ? today.day : null
 
   // First day of month: 0=Mon, 6=Sun (ISO weeks)
   const firstDow = (new Date(year, month - 1, 1).getDay() + 6) % 7
@@ -92,9 +100,11 @@ export function CalendarChart({ year, month }) {
                   } ${isToday ? 'bg-green/15' : ''}`}
                   style={{ minHeight: 54 }}
                 >
-                  <span className={`text-sm font-semibold tabular-nums ${
-                    isToday ? 'text-green' : hasActivity ? 'text-white' : 'text-white/30'
-                  }`}>{day}</span>
+                  {/* Themakleuren: text-white was in het lichte thema wit op wit. */}
+                  <span
+                    className={`text-sm font-semibold tabular-nums ${isToday ? 'text-green' : ''}`}
+                    style={isToday ? undefined : { color: hasActivity ? 'var(--color-text)' : 'var(--color-text-dim)' }}
+                  >{day}</span>
                   {s > 0 && (
                     <span className="text-[10px] tabular-nums text-red font-medium mt-0.5">
                       {euro(s)}
@@ -120,13 +130,15 @@ export function CalendarChart({ year, month }) {
 }
 
 function DaySheet({ day, year, month, onClose }) {
+  const { catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
   const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 
   const txs = useLiveQuery(
     () => db.transactions.where('date').equals(dateStr)
-      .filter(t => t.category !== 'bankoverschrijving' && countsInTotals(t))
+      .filter(t => isSpending(t, catMap, transferKey))
       .sortBy('amount'),
-    [dateStr]
+    [dateStr, catMap, transferKey]
   )
   const sorted = txs ? [...txs].reverse() : null
   const totalSpent = sorted?.filter(t => t.type === 'debit').reduce((s, t) => s + t.amount, 0) ?? 0

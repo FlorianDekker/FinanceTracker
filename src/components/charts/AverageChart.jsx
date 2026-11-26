@@ -1,39 +1,26 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
-import { countsInTotals } from '../../utils/claims'
 import { euro } from '../../utils/formatters'
-import { MONTHS } from '../../constants/categories'
 import { useCategories } from '../../hooks/useCategories'
+import { useToday } from '../../hooks/useToday'
+import { gemiddeldPerMaand } from '../../utils/chartMath'
 import { StatCard } from '../ui/StatCard'
 
-const now = new Date()
-
 export function AverageChart() {
-  const txs = useLiveQuery(() => db.transactions.filter(countsInTotals).toArray(), [])
+  const txs = useLiveQuery(() => db.transactions.toArray(), [])
   // Jaaroverzicht: gearchiveerde categorieen moeten zichtbaar blijven.
-  const { allCategories, colors } = useCategories()
+  const { allCategories, colors, catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
+  const today = useToday()
 
   if (!txs) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
-  const currentYear = now.getFullYear()
+  // Alleen afgesloten, volledige maanden: de lopende maand (en een half
+  // geïmporteerde eerste maand) zou elk gemiddelde omlaag trekken.
+  const { jaar, maanden: monthCount, perCat } = gemiddeldPerMaand(txs, catMap, transferKey, today.iso, today.year)
   const expenseCats = allCategories.filter(c => c.type === 'expense')
-
-  // Count months with data
-  const monthSet = new Set()
-  const catTotals = {}
-  for (const cat of expenseCats) catTotals[cat.key] = 0
-
-  for (const tx of txs) {
-    if (tx.type !== 'debit' || tx.category === 'bankoverschrijving') continue
-    const [y, m] = tx.date.split('-').map(Number)
-    if (y !== currentYear) continue
-    monthSet.add(m)
-    if (catTotals[tx.category] !== undefined) catTotals[tx.category] += tx.amount
-  }
-
-  const monthCount = Math.max(monthSet.size, 1)
   const cats = expenseCats
-    .map(cat => ({ ...cat, total: catTotals[cat.key] ?? 0, avg: Math.round((catTotals[cat.key] ?? 0) / monthCount) }))
+    .map(cat => ({ ...cat, total: perCat.get(cat.key)?.total ?? 0, avg: Math.round(perCat.get(cat.key)?.avg ?? 0) }))
     .filter(c => c.total > 0)
     .sort((a, b) => b.avg - a.avg)
 
@@ -43,7 +30,7 @@ export function AverageChart() {
   return (
     <div>
       <div className="card p-5 mb-4">
-        <StatCard label="Gemiddeld per maand" value={totalAvg} delta={`${monthCount} maanden in ${currentYear}`} />
+        <StatCard label="Gemiddeld per maand" value={totalAvg} delta={monthCount ? `${monthCount} afgesloten ${monthCount === 1 ? 'maand' : 'maanden'} in ${jaar}` : 'nog geen afgesloten maand'} />
       </div>
 
       <div className="card overflow-hidden">
@@ -72,7 +59,7 @@ export function AverageChart() {
       </div>
 
       {cats.length === 0 && (
-        <div className="text-center text-muted py-12 text-sm">Geen uitgaven dit jaar</div>
+        <div className="text-center text-muted py-12 text-sm">Nog geen afgesloten maand met uitgaven</div>
       )}
     </div>
   )
