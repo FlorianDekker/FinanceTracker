@@ -197,7 +197,9 @@ await t('extract vult de bon, de regels en de statistiek', async () => {
     currency: 'EUR', items: [], discounts: [], discountTotal: 0, rawText: '', model: null,
     extractedAt: null, status: 'new', error: null,
   })
-  const uit = await R.extractReceiptById(nieuweBon)
+  // autoLink uit: de Lidl-transactie van 11 feb (3,24) zou anders meteen
+  // gekoppeld worden; dat pad heeft een eigen test verderop.
+  const uit = await R.extractReceiptById(nieuweBon, { autoLink: false })
   assert.equal(aanroepen, 1)
   assert.equal(uit.merchant, 'Lidl')
   assert.equal(uit.total, 3.24)
@@ -336,6 +338,252 @@ await t('dezelfde backup nog eens samenvoegen voegt niets dubbels toe', async ()
   assert.equal(await db.receipts.count(), voor)
   assert.equal(await db.receiptItems.count(), voorRegels)
 })
+
+/* ------------------------------------------------------------------ *
+ * 7. Bon vanuit een transactie, races en statussen                     *
+ * ------------------------------------------------------------------ */
+
+const PDF = await import(`${SRC}/utils/receipts/pdfText.js`)
+// Nep-pdf.js met één tekstpagina: zo werkt addReceiptFromPdf in Node. Renderen
+// kan hier niet (geen canvas), maar met tekst is dat voor de bon geen probleem.
+PDF.setPdfjs({
+  getDocument: () => ({
+    promise: Promise.resolve({
+      numPages: 1,
+      getPage: async () => ({
+        getTextContent: async () => ({
+          items: ['ALBERT HEIJN', 'AANTAL OMSCHRIJVING PRIJS BEDRAG', '1 TERRA CREME 0,89', 'TOTAAL 0,89']
+            .map((str, i) => ({ str, transform: [1, 0, 0, 10, 10, 500 - i * 14], width: 60, height: 10 })),
+        }),
+        cleanup() {},
+      }),
+      destroy: async () => {},
+    }),
+  }),
+})
+const pdfBestand = naam => new File([new Uint8Array([37, 80, 68, 70])], naam, { type: 'application/pdf' })
+const nieuweTx = (date, amount, note = 'test') => db.transactions.add({ date, amount, type: 'debit', category: 'boodschappen', subcategory: '', note })
+const leegBon = (extra = {}) => db.receipts.add({
+  transactionId: null, source: 'file', pages: [jpeg([1, 2])], pdf: null, thumb: jpeg([3]), capturedAt: Date.now(),
+  merchant: null, merchantKey: '', date: null, time: null, total: null, currency: 'EUR', items: [], discounts: [],
+  discountTotal: 0, rawText: '', model: null, extractedAt: null, status: 'new', error: null, ...extra,
+})
+const antwoordMet = bon => async () => ({
+  ok: true, status: 200,
+  text: async () => JSON.stringify({ ...API_ANTWOORD, choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(bon) } }] }),
+})
+const LIDL = JSON.parse(API_ANTWOORD.choices[0].message.content)
+await R.setAiConfig({ apiKey: 'test-sleutel', baseUrl: 'https://voorbeeld.test/v1', model: 'Qwen/Qwen3.5-9B' })
+
+console.log('\n--- bon toevoegen vanuit een transactie ---')
+const txAh = await nieuweTx('2026-05-04', 0.89, 'AH to go')
+let eersteAhBon = null
+await t('bon vanuit een transactie: ook transactions.receiptId en status linked', async () => {
+  const ids = await R.addReceiptFromFiles([pdfBestand('bon.pdf')], 'pdf', { transactionId: txAh })
+  assert.equal(ids.length, 1)
+  eersteAhBon = ids[0]
+  const bon = await db.receipts.get(eersteAhBon)
+  assert.equal(bon.transactionId, txAh)
+  assert.equal(bon.status, 'linked')
+  assert.ok(bon.rawText.includes('TERRA CREME'), 'tekst uit de PDF bewaard')
+  assert.equal((await db.transactions.get(txAh)).receiptId, eersteAhBon, 'de transactie wijst terug naar de bon')
+})
+await t('meerdere PDF\'s vanuit één transactie: alleen de eerste wordt gekoppeld, de oude bon gaat los', async () => {
+  const [a, b] = await R.addReceiptFromFiles([pdfBestand('a.pdf'), pdfBestand('b.pdf')], 'pdf', { transactionId: txAh })
+  assert.equal((await db.receipts.get(a)).transactionId, txAh)
+  assert.equal((await db.receipts.get(b)).transactionId, null, 'tweede PDF krijgt geen transactionId')
+  assert.equal((await db.receipts.get(b)).status, 'new')
+  assert.equal((await db.transactions.get(txAh)).receiptId, a)
+  const oud = await db.receipts.get(eersteAhBon)
+  assert.equal(oud.transactionId, null, 'één bon per transactie: de vorige is ontkoppeld')
+  assert.equal(oud.status, 'new')
+})
+await t('linkToTransaction ontkoppelt ook de regels van de oude bon', async () => {
+  const tx = await nieuweTx('2026-05-05', 3.24)
+  const oud = await leegBon({ items: BON_ITEMS, total: 3.24, date: '2026-05-05', extractedAt: 1, validation: { ok: true } })
+  await R.syncReceiptItems({ ...(await db.receipts.get(oud)), id: oud })
+  await R.linkToTransaction(oud, tx)
+  const nieuw = await leegBon()
+  await R.linkToTransaction(nieuw, tx)
+  const regels = await db.receiptItems.where('receiptId').equals(oud).toArray()
+  assert.ok(regels.length > 0)
+  assert.ok(regels.every(r => r.transactionId === null), 'regels van de oude bon wijzen niet meer naar de transactie')
+  assert.equal((await db.receipts.get(oud)).status, 'extracted')
+})
+
+console.log('\n--- schrijven op de actuele bon ---')
+await t('koppelen tijdens het uitlezen wordt niet overschreven door een verouderde kopie', async () => {
+  const tx = await nieuweTx('2026-05-10', 50)
+  const id = await leegBon()
+  globalThis.fetch = async () => {
+    await R.linkToTransaction(id, tx)   // de gebruiker koppelt terwijl het model nog denkt
+    return antwoordMet(LIDL)()
+  }
+  const uit = await R.extractReceiptById(id, { autoLink: false })
+  const bon = await db.receipts.get(id)
+  assert.equal(bon.transactionId, tx)
+  assert.equal(bon.status, 'linked', 'status blijft gekoppeld')
+  assert.equal(uit.status, 'linked')
+  assert.equal(bon.extractingSince, null)
+  const regels = await db.receiptItems.where('receiptId').equals(id).toArray()
+  assert.equal(regels.filter(r => !r.isDiscount).length, 2)
+  assert.ok(regels.every(r => r.transactionId === tx), 'de regels houden de transactie')
+})
+
+console.log('\n--- opnieuw uitlezen en afbeeldingen ---')
+await t('afbeeldingen bewaren uit: kloppende bon verliest zijn foto\'s en opnieuw uitlezen wordt vooraf geweigerd', async () => {
+  await R.setStoreImages(false)
+  globalThis.fetch = antwoordMet({ ...LIDL, date: '2026-04-01' })
+  const id = await leegBon()
+  await R.extractReceiptById(id, { autoLink: false })
+  const bon = await db.receipts.get(id)
+  assert.equal(bon.status, 'extracted')
+  assert.equal(bon.pages.length, 0)
+  assert.equal(bon.thumb, null)
+  assert.equal(R.kanOpnieuwUitlezen(bon), false)
+  aanroepen = 0
+  await assert.rejects(() => R.extractReceiptById(id), /geen afbeelding/)
+  const na = await db.receipts.get(id)
+  assert.equal(na.status, 'extracted', 'een goede bon gaat niet naar Mislukt')
+  assert.equal(na.error, null)
+})
+await t('afbeeldingen bewaren uit: een bon die niet klopt houdt zijn foto\'s tot de correctie klopt', async () => {
+  globalThis.fetch = antwoordMet({ ...LIDL, date: '2026-04-02', total: 9.99 })
+  const id = await leegBon()
+  await R.extractReceiptById(id, { autoLink: false })
+  let bon = await db.receipts.get(id)
+  assert.equal(bon.status, 'review')
+  assert.equal(bon.pages.length, 1, 'foto blijft zolang de bon te controleren is')
+  await R.updateReceiptFields(id, { total: '3,24' })
+  bon = await db.receipts.get(id)
+  assert.equal(bon.total, 3.24)
+  assert.equal(bon.status, 'extracted')
+  assert.equal(bon.pages.length, 0, 'na een kloppende correctie mogen de foto\'s alsnog weg')
+  await R.setStoreImages(true)
+})
+await t('mislukt opnieuw uitlezen geeft een eerder goed uitgelezen bon zijn status terug', async () => {
+  globalThis.fetch = antwoordMet({ ...LIDL, date: '2026-04-03' })
+  const id = await leegBon()
+  await R.extractReceiptById(id, { autoLink: false })
+  globalThis.fetch = async () => ({ ok: false, status: 401, text: async () => 'unauthorized' })
+  await assert.rejects(() => R.extractReceiptById(id), /sleutel/i)
+  const bon = await db.receipts.get(id)
+  assert.equal(bon.status, 'extracted')
+  assert.equal(bon.error, null)
+  assert.equal(bon.items.length, 2, 'de vorige uitlezing staat er nog')
+})
+await t('updateReceiptItems wist de foutmelding van een mislukte bon', async () => {
+  const id = await leegBon({ status: 'error', error: 'Het model gaf geen bruikbare JSON terug.' })
+  await R.updateReceiptItems(id, [{ name: 'Brood', qty: 1, price: 2.5, group: 'brood_bakkerij' }])
+  const bon = await db.receipts.get(id)
+  assert.equal(bon.error, null)
+  assert.equal(bon.status, 'review', 'handmatig ingevuld maar nog zonder totaal')
+  await R.updateReceiptFields(id, { total: 2.5, merchant: 'Bakker', date: '2026-04-04' })
+  assert.equal((await db.receipts.get(id)).status, 'extracted')
+})
+
+console.log('\n--- hangende uitlezingen ---')
+await t('herstelHangendeUitlezingen zet oude extracting-bonnen terug', async () => {
+  const lang = Date.now() - 10 * 60_000
+  const nooit = await leegBon({ status: 'extracting', extractingSince: lang })
+  const zonderTijd = await leegBon({ status: 'extracting' })
+  const vers = await leegBon({ status: 'extracting', extractingSince: Date.now() })
+  const eerder = await leegBon({ status: 'extracting', extractingSince: lang, extractedAt: 1, validation: { ok: true }, total: 1 })
+  const n = await R.herstelHangendeUitlezingen()
+  assert.equal(n, 3)
+  assert.equal((await db.receipts.get(nooit)).status, 'error')
+  assert.match((await db.receipts.get(nooit)).error, /onderbroken/)
+  assert.equal((await db.receipts.get(zonderTijd)).status, 'error', 'bon van vóór deze fix (geen tijdstempel) telt als oud')
+  assert.equal((await db.receipts.get(vers)).status, 'extracting', 'een lopende uitlezing blijft staan')
+  assert.equal((await db.receipts.get(eerder)).status, 'extracted', 'eerder uitgelezen bon krijgt zijn status terug')
+  await db.receipts.update(vers, { status: 'new', extractingSince: null })
+})
+
+console.log('\n--- kortingen, correcties en autoLink ---')
+await t('een generieke kortingsnaam ("BONUS") wordt niet als koppeling onthouden', async () => {
+  const id = await leegBon({
+    items: [{ name: 'AH KOFFIE', nameKey: 'ah koffie', qty: 1, unitPrice: 4, price: 4, group: 'dranken', isDiscount: false }],
+    discounts: [{ name: 'BONUS', amount: 1, itemIndex: null }, { name: 'BONUS AH KOFFIE', amount: 0.5, itemIndex: null }],
+    total: 2.5, extractedAt: 1,
+  })
+  await R.updateDiscountLink(id, 0, 0)
+  await R.updateDiscountLink(id, 1, 0)
+  const links = await R.getDiscountLinks()
+  assert.equal('bonus' in links, false, 'kale BONUS niet geleerd')
+  assert.equal(links['bonus ah koffie'], 'ah koffie', 'onderscheidende naam wel')
+  const bon = await db.receipts.get(id)
+  assert.equal(bon.discounts[0].itemIndex, 0, 'op déze bon is hij wel gekoppeld')
+  assert.equal(bon.validation.ok, true, 'validatie is opnieuw gelopen')
+})
+await t('regel toevoegen en verwijderen schuift de kortingskoppelingen mee', async () => {
+  const items = [
+    { name: 'A', nameKey: 'a', qty: 1, unitPrice: 1, price: 1, group: 'overig', isDiscount: false },
+    { name: 'B', nameKey: 'b', qty: 1, unitPrice: 2, price: 2, group: 'overig', isDiscount: false },
+    { name: 'C', nameKey: 'c', qty: 1, unitPrice: 3, price: 3, group: 'overig', isDiscount: false },
+  ]
+  const id = await leegBon({ items, discounts: [{ name: 'K B', amount: 0.5, itemIndex: 1 }, { name: 'K C', amount: 0.5, itemIndex: 2 }], total: 5, extractedAt: 1 })
+  await R.removeReceiptItem(id, 1)
+  let bon = await db.receipts.get(id)
+  assert.deepEqual(bon.items.map(i => i.name), ['A', 'C'])
+  assert.equal(bon.discounts[0].itemIndex, null, 'korting van de verwijderde regel wordt los')
+  assert.equal(bon.discounts[1].itemIndex, 1, 'korting op C schuift mee')
+  assert.equal(bon.validation.diff, rond2(1 + 3 - 1 - 5))
+  await R.addReceiptItem(id, { name: 'D', qty: 1, price: 2 })
+  bon = await db.receipts.get(id)
+  assert.equal(bon.items.length, 3)
+  assert.equal(bon.validation.ok, true, '1 + 3 + 2 − 1 = 5')
+  assert.equal(await db.receiptItems.where('receiptId').equals(id).filter(r => !r.isDiscount).count(), 3)
+})
+await t('updateReceiptFields weigert een datum die niet bestaat', async () => {
+  const id = await leegBon()
+  await assert.rejects(() => R.updateReceiptFields(id, { date: '31-02-2026' }), /bestaat niet/)
+  await R.updateReceiptFields(id, { date: '2026-02-28' })
+  assert.equal((await db.receipts.get(id)).date, '2026-02-28')
+})
+await t('na een geslaagde uitlezing koppelt autoLink bij precies één exacte transactie', async () => {
+  const tx = await nieuweTx('2026-06-16', 12.34)
+  globalThis.fetch = antwoordMet({ merchant: 'Jumbo', date: '2026-06-15', total: 12.34, items: [{ name: 'Kaas', price: 12.34, group: 'zuivel_eieren' }], discounts: [] })
+  const id = await leegBon()
+  const uit = await R.extractReceiptById(id)
+  assert.equal(uit.status, 'linked')
+  assert.equal((await db.receipts.get(id)).transactionId, tx)
+  assert.equal((await db.transactions.get(tx)).receiptId, id)
+})
+await t('bij twee exacte kandidaten koppelt autoLink niet', async () => {
+  await nieuweTx('2026-07-15', 7.5)
+  await nieuweTx('2026-07-16', 7.5)
+  globalThis.fetch = antwoordMet({ merchant: 'Jumbo', date: '2026-07-15', total: 7.5, items: [{ name: 'Wijn', price: 7.5 }], discounts: [] })
+  const id = await leegBon()
+  const uit = await R.extractReceiptById(id)
+  assert.equal(uit.status, 'extracted')
+  assert.equal(uit.transactionId, null)
+})
+
+console.log('\n--- regels opnieuw afleiden en instellingen ---')
+await t('herbouwBonregels leidt alle regels één keer opnieuw af', async () => {
+  const id = await leegBon({ items: BON_ITEMS, discounts: [{ name: 'Persoonlijke bonus', amount: 0.24, itemIndex: null }], total: 3, date: '2026-08-01', extractedAt: 1 })
+  await db.receiptItems.where('receiptId').equals(id).delete()   // oude vorm: geen kortingsrijen
+  await db.settings.delete(R.ITEMS_VERSION_SETTING)
+  assert.ok(await R.herbouwBonregels() >= 1)
+  const regels = await db.receiptItems.where('receiptId').equals(id).toArray()
+  assert.equal(regels.filter(r => r.isDiscount).length, 1, 'de losse korting is een eigen rij')
+  assert.equal(await R.herbouwBonregels(), 0, 'tweede keer niets te doen')
+})
+await t('setAiConfig weigert een baseUrl zonder https (behalve localhost)', async () => {
+  await assert.rejects(() => R.setAiConfig({ baseUrl: 'http://api.example.com/v1' }), /https/)
+  await R.setAiConfig({ baseUrl: 'http://localhost:8080/v1' })
+  assert.equal((await R.getAiConfig()).baseUrl, 'http://localhost:8080/v1')
+  await R.setAiConfig({ baseUrl: 'https://voorbeeld.test/v1' })
+})
+await t('testAiConnection breekt af na de timeout, ook als de body blijft hangen', async () => {
+  globalThis.fetch = async (url, init) => ({
+    ok: true, status: 200,
+    text: () => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))),
+  })
+  await assert.rejects(() => R.testAiConnection({ apiKey: 'x', timeoutMs: 30 }), /niet binnen/)
+})
+
+function rond2(n) { return Math.round(n * 100) / 100 }
 
 console.log(`\n${pass} geslaagd, ${fail} mislukt`)
 process.exit(fail ? 1 : 0)
