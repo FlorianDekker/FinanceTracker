@@ -8,7 +8,7 @@ export default defineConfig([
   // tests/** draait in Node (process, __dirname-achtige URL's, child_process) en
   // niet in de browser; die bestanden linten we bewust niet, anders moeten we een
   // tweede config met Node-globals onderhouden voor code die nooit wordt gebundeld.
-  globalIgnores(['dist/**', 'legacy/**', 'tests/**']),
+  globalIgnores(['dist/**', 'legacy/**', 'tests/**', '.claude/**']),
   {
     files: ['**/*.{js,jsx}'],
     extends: [

@@ -61,7 +61,8 @@ function withoutTripLinks(tx) {
 // zonder gekoppelde transactie is een bon 'new' (nog niet uitgelezen), 'review'
 // (uitgelezen maar niet kloppend) of 'extracted'.
 function statusZonderTransactie(receipt) {
-  if (receipt.extractedAt == null) return 'new'
+  // `editedAt`: een met de hand ingevulde bon geldt ook als uitgelezen (zie statusVoor in useReceipts.js).
+  if (receipt.extractedAt == null && receipt.editedAt == null) return 'new'
   return receipt.validation?.ok === false ? 'review' : 'extracted'
 }
 

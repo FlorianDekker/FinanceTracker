@@ -516,6 +516,10 @@ export async function restoreBackup(input, { mode = 'merge' } = {}) {
         ...item,
         tripId: tripIdMap.get(item.tripId) ?? null,
         matchedTxIds: item.matchedTxIds.map(id => txMerge.idMap.get(id)).filter(id => id != null),
+        // Handmatig afgewezen koppelingen verhuizen mee naar de hernummerde transacties.
+        ...(Array.isArray(item.rejectedTxIds)
+          ? { rejectedTxIds: item.rejectedTxIds.map(id => txMerge.idMap.get(id)).filter(id => id != null) }
+          : {}),
       }))
       .filter(item => item.tripId != null)
     const tripItemMerge = await mergeRows(db.tripItems, incomingTripItems, tripItemKey)
