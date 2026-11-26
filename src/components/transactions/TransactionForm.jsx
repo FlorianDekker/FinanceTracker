@@ -3,6 +3,7 @@ import { addTransaction, updateTransaction, deleteTransaction, restoreTransactio
 import { useCategories } from '../../hooks/useCategories'
 import { useToast } from '../../hooks/useToast'
 import { today } from '../../utils/formatters'
+import { parseAmountInput } from '../../utils/parsers/common'
 import { Sheet } from '../ui/Sheet'
 import { recordEvent } from '../../utils/merchantLearning'
 import { CategoryPicker, CategoryIcon } from '../categories/CategoryPicker'
@@ -27,6 +28,7 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
   const start = existing ?? prefill ?? {}
   const [date, setDate] = useState(start.date ?? today())
   const [amount, setAmount] = useState(start.amount != null && start.amount !== '' ? String(start.amount).replace('.', ',') : '')
+  const [amountError, setAmountError] = useState(null)
   const [type, setType] = useState(start.type ?? 'debit')
   const [category, setCategory] = useState(start.category ?? '')
   const [subcategory, setSubcategory] = useState(start.subcategory ?? '')
@@ -50,8 +52,15 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
   const selectedSub = selectedCat?.subs?.find(s => s.key === subcategory)
 
   async function handleSave() {
-    const amt = parseFloat(String(amount).replace(',', '.'))
-    if (!date || isNaN(amt) || !category) return
+    // '1.250,00' is 1250 en niet 1,25; een minteken of nul weigeren we: de
+    // richting kies je met Af/Bij.
+    const amt = parseAmountInput(amount)
+    if (amt == null || !(amt > 0)) {
+      setAmountError(amt == null ? 'Geen geldig bedrag, bijvoorbeeld 12,50 of 1.250,00.' : 'Het bedrag moet groter zijn dan 0; kies Af of Bij voor de richting.')
+      return
+    }
+    setAmountError(null)
+    if (!date || !category) return
     setSaving(true)
     const tx = { date, amount: amt, type, category, subcategory, note, claimStatus, tripId }
     if (!existing) tx.claimBatchId = null
@@ -121,7 +130,8 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
                 inputMode="decimal"
                 placeholder="0,00"
                 value={amount}
-                onChange={e => setAmount(e.target.value)}
+                onChange={e => { setAmount(e.target.value); setAmountError(null) }}
+                aria-invalid={amountError ? true : undefined}
                 className="w-full rounded-lg px-3 mt-1"
                 style={{ fontSize: '16px', background: 'var(--color-surface-2)', color: 'var(--color-text)', height: 40 }}
               />
@@ -146,6 +156,7 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
               </div>
             </div>
           </div>
+          {amountError && <p role="alert" className="text-xs text-red -mt-1">{amountError}</p>}
 
           {/* Category */}
           <div className="block">
