@@ -2,6 +2,8 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { claimStatusOf, isPartialClaim } from '../utils/claims'
 import { recordEvent } from '../utils/merchantLearning'
+import { refreshBatchTotals } from './useClaims'
+import { forgetTripItemLinks, restoreTripItemLinks } from './useTrips'
 
 export function useTransactions(year, month) {
   return useLiveQuery(async () => {
@@ -30,7 +32,30 @@ export async function updateTransaction(id, changes) {
  * die bon moet zijn koppeling kwijtraken, anders wijst hij naar een     *
  * transactie die niet meer bestaat. `claimBatchId`/`tripId` staan op de *
  * rij zelf en komen dus vanzelf terug zodra je de hele rij herstelt.    *
+ *                                                                       *
+ * Twee verwijzingen staan níet op de rij:                               *
+ *  - Splitser-regels (`tripItems.matchedTxIds`) wijzen naar de          *
+ *    transactie. Die id's halen we weg; welke regels het waren gaat mee *
+ *    in het teruggegeven object (`TRIP_LINKS_FIELD`) zodat de undo ze   *
+ *    terugzet. Dat veld komt nooit in de database.                      *
+ *  - Een ingediende batch rekent zijn verwachte totaal opnieuw uit.     *
  * ------------------------------------------------------------------ */
+
+// Alleen in het undo-object, nooit in de database.
+export const TRIP_LINKS_FIELD = 'tripItemLinks'
+
+const DELETE_SCOPE = () => [db.transactions, db.receipts, db.receiptItems, db.tripItems, db.claimBatches]
+
+function withTripLinks(tx, links) {
+  const ids = links.get(tx.id)
+  return ids?.length ? { ...tx, [TRIP_LINKS_FIELD]: ids } : tx
+}
+
+function withoutTripLinks(tx) {
+  if (!tx || !(TRIP_LINKS_FIELD in tx)) return tx
+  const { [TRIP_LINKS_FIELD]: _weg, ...rij } = tx
+  return rij
+}
 
 // Zelfde statusbepaling als (niet-geëxporteerd) statusVoor() in useReceipts.js:
 // zonder gekoppelde transactie is een bon 'new' (nog niet uitgelezen), 'review'
@@ -58,12 +83,14 @@ async function relinkReceiptFor(tx) {
 
 /** Verwijdert de transactie en geeft de volledige rij terug (voor de undo-toast). */
 export async function deleteTransaction(id) {
-  return db.transaction('rw', db.transactions, db.receipts, db.receiptItems, async () => {
+  return db.transaction('rw', DELETE_SCOPE(), async () => {
     const tx = await db.transactions.get(id)
     if (!tx) return null
     await unlinkReceiptFor(tx)
+    const links = await forgetTripItemLinks([id])
     await db.transactions.delete(id)
-    return tx
+    await refreshBatchTotals([tx.claimBatchId])
+    return withTripLinks(tx, links)
   })
 }
 
@@ -75,20 +102,24 @@ export async function restoreTransaction(tx) {
 
 /** Verwijdert meerdere transacties in één keer; geeft de volledige rijen terug. */
 export async function bulkDeleteTransactions(ids) {
-  return db.transaction('rw', db.transactions, db.receipts, db.receiptItems, async () => {
+  return db.transaction('rw', DELETE_SCOPE(), async () => {
     const txs = (await db.transactions.bulkGet(ids)).filter(Boolean)
     for (const tx of txs) await unlinkReceiptFor(tx)
+    const links = await forgetTripItemLinks(txs.map(tx => tx.id))
     if (txs.length) await db.transactions.bulkDelete(txs.map(tx => tx.id))
-    return txs
+    await refreshBatchTotals(txs.map(tx => tx.claimBatchId))
+    return txs.map(tx => withTripLinks(tx, links))
   })
 }
 
 /** Zet meerdere eerder verwijderde transacties terug, met hun oorspronkelijke id's. */
 export async function restoreTransactions(txs) {
   if (!txs?.length) return
-  await db.transaction('rw', db.transactions, db.receipts, db.receiptItems, async () => {
-    await db.transactions.bulkPut(txs)
+  await db.transaction('rw', DELETE_SCOPE(), async () => {
+    await db.transactions.bulkPut(txs.map(withoutTripLinks))
     for (const tx of txs) await relinkReceiptFor(tx)
+    await restoreTripItemLinks(txs.map(tx => ({ txId: tx.id, itemIds: tx[TRIP_LINKS_FIELD] ?? [] })))
+    await refreshBatchTotals(txs.map(tx => tx.claimBatchId))
   })
 }
 

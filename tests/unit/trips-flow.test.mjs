@@ -36,7 +36,7 @@ const ids = await db.transactions.bulkAdd([
   pin('2026-07-13', 58.5, 'FRA', 'RESTAURANT INDIA PARIS'),
   pin('2026-07-12', 22.9, 'FRA', 'CAFE DU COIN'),
   { date: '2026-07-11', amount: 45, type: 'debit', category: 'reiskosten', subcategory: '', note: 'NS INTERNATIONAL', tripId: null },
-  { date: '2026-07-15', amount: 22.97, type: 'credit', category: 'bankoverschrijving', subcategory: '', note: 'Yonathan verrekening', tripId: null },
+  { date: '2026-07-15', amount: 22.97, type: 'credit', category: 'bankoverschrijving', subcategory: '', note: 'Yonathan verrekening', tripId: null, tripRole: 'settlement' },
   { date: '2026-07-13', amount: 30, type: 'debit', category: 'reiskosten', subcategory: '', note: 'TAXI WERKBEZOEK', claimStatus: 'open', tripId: null },
   { date: '2026-05-02', amount: 20, type: 'debit', category: 'boodschappen', subcategory: '', note: 'ALBERT HEIJN', tripId: null },
 ], { allKeys: true })
@@ -167,7 +167,13 @@ await t('bestaande regels houden hun categorie en koppeling', async () => {
     .find(i => i.description === 'Eerste dag uitgaven')
   const rows = [...parsed.rows.filter(r => r.description !== 'Omtbijt'),
     { date: '2026-07-13', description: 'Vergeten rondje', amount: 9, payer: 'Florian', participants: [{ name: 'Florian', share: 4.5 }, { name: 'Dani', share: 4.5 }] }]
-  const uit = await T.importSplitserRows(tripId, { rows, myName: 'Florian', fileName: 'v2.pdf', categorize })
+  // Zonder bevestiging verdwijnt er niets (en wordt er niets geschreven).
+  await assert.rejects(
+    () => T.importSplitserRows(tripId, { rows, myName: 'Florian', fileName: 'v2.pdf', categorize }),
+    err => err.code === 'SPLITSER_REMOVAL_UNCONFIRMED' && err.removed === 1)
+  assert.equal(await db.tripItems.where('tripId').equals(tripId).count(), 16, 'niets weggegooid')
+  assert.equal((await db.trips.get(tripId)).splitser.imported.length, 1, 'niets bijgeschreven')
+  const uit = await T.importSplitserRows(tripId, { rows, myName: 'Florian', fileName: 'v2.pdf', categorize, confirmRemoval: true })
   assert.deepEqual(uit, { added: 1, kept: 15, removed: 1 })
   const items = await db.tripItems.where('tripId').equals(tripId).toArray()
   assert.equal(items.length, 16)
@@ -199,46 +205,162 @@ await t('verwijderen laat de transacties staan, zonder vakantie', async () => {
 })
 
 
-await t('automatch trekt mijn losse pinbetaling uit de periode de vakantie in en koppelt hem', async () => {
-  const tripId = await T.createTrip({ name: 'Brugge-test', from: '2026-07-21', to: '2026-07-22', countries: ['BEL'], transactionIds: [] })
-  // Mijn pinbetaling staat al in de bank, maar hangt nog aan géén vakantie.
-  const txId = await db.transactions.add({
-    date: '2026-07-23', amount: 29.3, type: 'debit', category: 'boodschappen', subcategory: '',
-    note: 'LE PAIN QUOTIDIEN BRUGGE Land: BEL', claimStatus: null, claimBatchId: null, tripId: null,
-  })
-  // Een ander bedrag in de periode blijft los.
-  const anderId = await db.transactions.add({
-    date: '2026-07-22', amount: 12, type: 'debit', category: 'boodschappen', subcategory: '',
-    note: 'IETS ANDERS Land: BEL', claimStatus: null, claimBatchId: null, tripId: null,
-  })
-  await T.importSplitserRows(tripId, {
-    rows: [{ date: '2026-07-22', description: 'Le pain quotidien', amount: 29.3, payer: 'Florian',
-      participants: [{ name: 'Florian', share: 14.65 }, { name: 'Sterre', share: 14.65 }] }],
-    myName: 'Florian',
-  })
-  const tx = await db.transactions.get(txId)
-  assert.equal(tx.tripId, tripId, 'de pinbetaling hangt nu aan de vakantie')
-  const item = (await db.tripItems.where('tripId').equals(tripId).toArray())[0]
-  assert.deepEqual(item.matchedTxIds, [txId], 'en is gekoppeld aan de Splitser-regel (datum 1 dag later mag)')
+console.log('\n--- automatisch koppelen (alleen wat al aan de reis hangt) ---')
+const TX = await import(`${SRC}/hooks/useTransactions.js`)
+const regelVan = (date, description, amount) => ({
+  date, description, amount, payer: 'Florian',
+  participants: [{ name: 'Florian', share: K.round2(amount / 2) }, { name: 'Sterre', share: K.round2(amount / 2) }],
+})
+const pinLos = (date, amount, note, extra = {}) => ({
+  date, amount, type: 'debit', category: 'boodschappen', subcategory: '', note,
+  claimStatus: null, claimBatchId: null, tripId: null, ...extra,
+})
 
-  // Een bank die pas dagen later boekt: exact bedrag binnen 10 dagen koppelt ook.
-  const laatId = await db.transactions.add({
-    date: '2026-07-28', amount: 7, type: 'debit', category: 'boodschappen', subcategory: '',
-    note: 'FRITUUR BRUGGE Land: BEL', claimStatus: null, claimBatchId: null, tripId: null,
-  })
+await t('automatch trekt een losse betaling met hetzelfde bedrag níet de vakantie in', async () => {
+  const tripId = await T.createTrip({ name: 'Brugge-test', from: '2026-07-21', to: '2026-07-22', countries: ['BEL'], transactionIds: [] })
+  const losId = await db.transactions.add(pinLos('2026-07-23', 29.3, 'LE PAIN QUOTIDIEN BRUGGE Land: BEL'))
+  await T.importSplitserRows(tripId, { rows: [regelVan('2026-07-22', 'Le pain quotidien', 29.3)], myName: 'Florian' })
+  assert.equal((await db.transactions.get(losId)).tripId, null, 'de losse betaling blijft los')
+  const item = (await db.tripItems.where('tripId').equals(tripId).toArray())[0]
+  assert.deepEqual(item.matchedTxIds, [], 'en wordt niet gekoppeld')
+
+  // Hangt hij wél aan de reis, dan koppelt de volgende opening hem (bank boekt
+  // een dag later: mag).
+  await T.setTripTransactions(tripId, [losId])
+  assert.deepEqual((await db.tripItems.get(item.id)).matchedTxIds, [losId])
+})
+
+await t('een met de hand losgehaalde koppeling komt bij de volgende opening niet terug', async () => {
+  const tripId = await T.createTrip({ name: 'Gent-test', from: '2026-08-01', to: '2026-08-02', transactionIds: [] })
+  const txId = await db.transactions.add(pinLos('2026-08-01', 12, 'FRITUUR GENT', { tripId }))
+  await T.importSplitserRows(tripId, { rows: [regelVan('2026-08-01', 'Frietjes', 12)], myName: 'Florian' })
+  const item = (await db.tripItems.where('tripId').equals(tripId).toArray())[0]
+  assert.deepEqual((await db.tripItems.get(item.id)).matchedTxIds, [txId], 'eerst automatisch gekoppeld')
+
+  await T.toggleTripItemMatch(item.id, txId)
+  let na = await db.tripItems.get(item.id)
+  assert.deepEqual(na.matchedTxIds, [])
+  assert.deepEqual(na.rejectedTxIds, [txId], 'de afwijzing is onthouden')
+  assert.equal(await T.autoMatchTripItems(tripId), 0, 'TripDetailSheet opent opnieuw: niets teruggezet')
+  assert.deepEqual((await db.tripItems.get(item.id)).matchedTxIds, [])
+
+  // Met de hand weer aanvinken mag wel, en haalt de afwijzing weg.
+  await T.toggleTripItemMatch(item.id, txId)
+  na = await db.tripItems.get(item.id)
+  assert.deepEqual(na.matchedTxIds, [txId])
+  assert.deepEqual(na.rejectedTxIds, [])
+
+  // "Nog niet gekoppeld" onthoudt ook.
+  await T.clearTripItemMatches(item.id)
+  assert.equal(await T.autoMatchTripItems(tripId), 0)
+  assert.deepEqual((await db.tripItems.get(item.id)).rejectedTxIds, [txId])
+})
+
+await t('bij gelijke kandidaten wint de transactie die al aan de reis hangt', async () => {
+  const items = [{ id: 1, date: '2026-08-10', amount: 20, payer: 'Florian' }]
+  const txs = [
+    { id: 7, date: '2026-08-10', amount: 20, type: 'debit', tripId: null },
+    { id: 8, date: '2026-08-10', amount: 20, type: 'debit', tripId: 42 },
+  ]
+  assert.equal(K.suggestMatches(items, txs, 'Florian', { tripId: 42 }).get(1), 8)
+  assert.equal(K.suggestMatches(items, [...txs].reverse(), 'Florian', { tripId: 42 }).get(1), 8)
+  assert.equal(K.suggestMatches([{ ...items[0], rejectedTxIds: [8] }], txs, 'Florian', { tripId: 42 }).get(1), 7,
+    'een afgewezen transactie doet niet mee')
+  assert.equal(K.suggestMatches(items, [{ ...txs[1], tripRole: 'settlement' }], 'Florian', { tripId: 42 }).size, 0,
+    'een verrekening is nooit de betaling van een regel')
+})
+
+console.log('\n--- verweesde verwijzingen ---')
+await t('verwijderen haalt de id uit matchedTxIds; undo zet hem terug', async () => {
+  const tripId = await T.createTrip({ name: 'Antwerpen-test', from: '2026-08-05', to: '2026-08-06', transactionIds: [] })
+  const txId = await db.transactions.add(pinLos('2026-08-05', 18, 'BAKKER ANTWERPEN', { tripId }))
+  await T.importSplitserRows(tripId, { rows: [regelVan('2026-08-05', 'Bakker', 18)], myName: 'Florian' })
+  const item = (await db.tripItems.where('tripId').equals(tripId).toArray())[0]
+  assert.deepEqual((await db.tripItems.get(item.id)).matchedTxIds, [txId])
+
+  const weg = await TX.deleteTransaction(txId)
+  assert.deepEqual((await db.tripItems.get(item.id)).matchedTxIds, [], 'geen verwijzing naar een verdwenen transactie')
+  await TX.restoreTransaction(weg)
+  assert.deepEqual((await db.tripItems.get(item.id)).matchedTxIds, [txId], 'undo zet de koppeling terug')
+  const terug = await db.transactions.get(txId)
+  assert.equal(TX.TRIP_LINKS_FIELD in terug, false, 'het undo-veld komt niet in de database')
+  assert.equal(terug.tripId, tripId)
+
+  // Zelfde voor verwijderen in bulk.
+  const weg2 = await TX.bulkDeleteTransactions([txId])
+  assert.deepEqual((await db.tripItems.get(item.id)).matchedTxIds, [])
+  await TX.restoreTransactions(weg2)
+  assert.deepEqual((await db.tripItems.get(item.id)).matchedTxIds, [txId])
+})
+
+await t('loskoppelen van de reis en verhuizen naar een andere reis ruimen de koppeling op', async () => {
+  const tripA = await T.createTrip({ name: 'Lille-test', from: '2026-08-08', to: '2026-08-09', transactionIds: [] })
+  const tripB = await T.createTrip({ name: 'Rijsel-test', from: '2026-08-08', to: '2026-08-09', transactionIds: [] })
+  const txId = await db.transactions.add(pinLos('2026-08-08', 33, 'CAFE LILLE', { tripId: tripA }))
+  await T.importSplitserRows(tripA, { rows: [regelVan('2026-08-08', 'Cafe', 33)], myName: 'Florian' })
+  const itemA = (await db.tripItems.where('tripId').equals(tripA).toArray())[0]
+  assert.deepEqual((await db.tripItems.get(itemA.id)).matchedTxIds, [txId])
+
+  // Uit de selectie van de reis halen.
+  await T.setTripTransactions(tripA, [])
+  assert.deepEqual((await db.tripItems.get(itemA.id)).matchedTxIds, [], 'losgekoppeld van de reis = los van de regel')
+
+  // Terug, opnieuw gekoppeld, en dan via een regel van reis B verhuisd.
+  await T.setTripTransactions(tripA, [txId])
+  await T.toggleTripItemMatch(itemA.id, txId)   // weer los (afgewezen)
+  await T.toggleTripItemMatch(itemA.id, txId)   // en weer vast
+  assert.deepEqual((await db.tripItems.get(itemA.id)).matchedTxIds, [txId])
+  await T.importSplitserRows(tripB, { rows: [regelVan('2026-08-09', 'Diner', 50)], myName: 'Florian' })
+  const itemB = (await db.tripItems.where('tripId').equals(tripB).toArray())[0]
+  await T.toggleTripItemMatch(itemB.id, txId)
+  assert.equal((await db.transactions.get(txId)).tripId, tripB, 'de transactie verhuist naar reis B')
+  assert.deepEqual((await db.tripItems.get(itemB.id)).matchedTxIds, [txId])
+  assert.deepEqual((await db.tripItems.get(itemA.id)).matchedTxIds, [], 'en reis A wijst er niet meer naar')
+})
+
+console.log('\n--- verrekening als rol ---')
+await t('setTripTxRole zet en wist de rol; tripCosts telt hem buiten de eigen kosten', async () => {
+  const tripId = await T.createTrip({ name: 'Rome-test', from: '2026-09-01', to: '2026-09-03', transactionIds: [] })
+  const hotelDeel = await db.transactions.add(pinLos('2026-09-04', 200, 'Tikkie Sterre hotel', { tripId, category: 'bankoverschrijving' }))
   await T.importSplitserRows(tripId, {
-    rows: [
-      { date: '2026-07-22', description: 'Le pain quotidien', amount: 29.3, payer: 'Florian',
-        participants: [{ name: 'Florian', share: 14.65 }, { name: 'Sterre', share: 14.65 }] },
-      { date: '2026-07-22', description: 'Frietje 1', amount: 7, payer: 'Florian',
-        participants: [{ name: 'Florian', share: 3.5 }, { name: 'Sterre', share: 3.5 }] },
-    ],
+    rows: [{ date: '2026-09-01', description: 'Hotel', amount: 400, payer: 'Sterre',
+      participants: [{ name: 'Florian', share: 200 }, { name: 'Sterre', share: 200 }] }],
     myName: 'Florian',
   })
-  const friet = (await db.tripItems.where('tripId').equals(tripId).toArray()).find(i => i.description === 'Frietje 1')
-  assert.deepEqual(friet.matchedTxIds, [laatId], 'zes dagen later geboekt, toch gekoppeld')
-  assert.equal((await db.transactions.get(laatId)).tripId, tripId)
-  assert.equal((await db.transactions.get(anderId)).tripId, null, 'het andere bedrag blijft los')
+  const kosten = async () => K.tripCosts({
+    items: await db.tripItems.where('tripId').equals(tripId).toArray(),
+    transactions: await db.transactions.where('tripId').equals(tripId).toArray(),
+  })
+  assert.equal((await kosten()).myCost, 400, 'zonder rol telt de overboeking als eigen uitgave')
+  await T.setTripTxRole(hotelDeel, 'settlement')
+  assert.equal((await db.transactions.get(hotelDeel)).tripRole, 'settlement')
+  const c = await kosten()
+  assert.equal(c.myCost, 200)
+  assert.equal(c.reconcile, 0)
+  await T.setTripTxRole(hotelDeel, null)
+  assert.equal((await db.transactions.get(hotelDeel)).tripRole, null)
+})
+
+console.log('\n--- herimport: diff en behoud ---')
+await t('een hernoemde regel (zelfde datum + bedrag) houdt categorie en koppeling', async () => {
+  const tripId = await T.createTrip({ name: 'Porto-test', from: '2026-10-01', to: '2026-10-02', transactionIds: [] })
+  const txId = await db.transactions.add(pinLos('2026-10-01', 42, 'TABERNA PORTO', { tripId }))
+  const v1 = [regelVan('2026-10-01', 'Taberna', 42), regelVan('2026-10-02', 'Ijs', 6)]
+  await T.importSplitserRows(tripId, { rows: v1, myName: 'Florian', categorize })
+  const voor = (await db.tripItems.where('tripId').equals(tripId).toArray()).find(i => i.description === 'Taberna')
+  await T.updateTripItem(voor.id, { category: 'woning', subcategory: '' })
+  assert.deepEqual(voor.matchedTxIds, [txId])
+
+  const v2 = [regelVan('2026-10-01', 'Taberna do Largo', 42), regelVan('2026-10-02', 'Ijs', 6)]
+  const d = S.diffSplitserRows(await db.tripItems.where('tripId').equals(tripId).toArray(), v2)
+  assert.equal(d.toRemove.length, 0, 'niets verdwijnt, dus geen bevestiging nodig')
+  assert.deepEqual(d.kept.filter(k => k.changed).map(k => k.id), [voor.id])
+  const uit = await T.importSplitserRows(tripId, { rows: v2, myName: 'Florian', categorize })
+  assert.deepEqual(uit, { added: 0, kept: 2, removed: 0 })
+  const na = await db.tripItems.get(voor.id)
+  assert.equal(na.description, 'Taberna do Largo')
+  assert.equal(na.category, 'woning', 'de eigen categorie blijft')
+  assert.deepEqual(na.matchedTxIds, [txId], 'de koppeling blijft')
 })
 
 console.log(`\n${pass} geslaagd, ${fail} mislukt`)

@@ -173,5 +173,20 @@ t('partialClaimNote: "<Categorielabel> werk <maand> <jaar>"', () => {
   assert.equal(C.partialClaimNote('Boodschappen', 2026, 1), 'Boodschappen werk januari 2026')
 })
 
+t('amountsMatch vergelijkt in hele centen, exact', () => {
+  assert.equal(C.amountsMatch(100.01, 100), false)
+  assert.equal(C.amountsMatch(35.36, 35.35), false, 'met de oude float-tolerantie was dit "gelijk"')
+  assert.equal(C.amountsMatch(0.1 + 0.2, 0.3), true, 'floatruis telt niet')
+  assert.equal(C.amountsMatch(50, '50.00'), true)
+  assert.equal(C.amountsMatch(19.999, 20), true, 'afgerond op centen')
+  assert.equal(C.toCents(35.355), Math.round(35.355 * 100))
+})
+
+t('batchExpectedTotal telt alleen de declaraties in de batch', () => {
+  assert.equal(C.batchExpectedTotal([debit({ claimStatus: 'submitted', amount: 60 }), debit({ claimStatus: 'submitted', amount: 0.1 }), debit({ claimStatus: 'submitted', amount: 0.2 })]), 60.3)
+  assert.equal(C.batchExpectedTotal([credit({ claimStatus: 'payout' })]), 0, 'de uitbetaling zelf telt niet mee')
+  assert.equal(C.batchExpectedTotal(null), 0)
+})
+
 console.log(`\n${pass} geslaagd, ${fail} gefaald (claims.js)`)
 process.exit(fail ? 1 : 0)

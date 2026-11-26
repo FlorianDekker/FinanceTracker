@@ -8,7 +8,7 @@ import { Sheet } from '../ui/Sheet'
 import { recordEvent } from '../../utils/merchantLearning'
 import { CategoryPicker, CategoryIcon } from '../categories/CategoryPicker'
 import { CLAIM_STATUS_LABELS, claimStatusOf, isPartialClaim } from '../../utils/claims'
-import { useSubmittedBatches } from '../../hooks/useClaims'
+import { detachPayout, refreshBatchTotals, useSubmittedBatches } from '../../hooks/useClaims'
 import { LinkPayoutSheet } from '../claims/LinkPayoutSheet'
 import { ReceiptRow } from '../receipts/ReceiptRow'
 import { useTrip, useTrips } from '../../hooks/useTrips'
@@ -67,6 +67,8 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
     let savedId = existing?.id ?? null
     if (existing) {
       await updateTransaction(existing.id, tx)
+      // Een ingediende declaratie met een ander bedrag: batchtotaal bijwerken.
+      if (existing.claimBatchId != null) await refreshBatchTotals([existing.claimBatchId])
       // Learn from edits: record the category choice, with correction tracking.
       // Een deeldeclaratie heeft een synthetische notitie ("OV werk september
       // 2026"), geen merchant — die hoort niet in de learning.
@@ -256,6 +258,21 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
                 Declaratie-uitbetaling
                 <span className="block text-[11px] text-muted">Telt niet mee als inkomen</span>
               </span>
+              {existing && (
+                <button
+                  onClick={async () => {
+                    if (!window.confirm(
+                      'Uitbetaling loskoppelen? De bijschrijving telt daarna weer als inkomen. ' +
+                      'Hoort hij bij een afgehandelde batch, dan wordt die heropend en staan de declaraties weer op Ingediend.'
+                    )) return
+                    await detachPayout(existing.id)
+                    setClaimStatus(null)
+                  }}
+                  className="rounded-full px-3 py-1.5 text-[11px] font-semibold shrink-0 text-red bg-red-dim"
+                >
+                  Uitbetaling loskoppelen
+                </button>
+              )}
             </div>
           )}
 

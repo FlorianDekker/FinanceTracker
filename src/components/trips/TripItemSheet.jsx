@@ -3,7 +3,7 @@ import { Sheet } from '../ui/Sheet'
 import { CategoryPicker, CategoryIcon } from '../categories/CategoryPicker'
 import { useCategories } from '../../hooks/useCategories'
 import { clearTripItemMatches, setTripItemNoBank, toggleTripItemMatch, updateTripItem } from '../../hooks/useTrips'
-import { matchedIdsOf, matchGroup } from '../../utils/trips/costs'
+import { isTripSettlement, matchedIdsOf, matchGroup } from '../../utils/trips/costs'
 import { recordEvent } from '../../utils/merchantLearning'
 import { euro, fmtDate } from '../../utils/formatters'
 
@@ -145,14 +145,14 @@ export function TripItemSheet({ item, items = [], transactions = [], myName, sta
                 Betaalde je in delen, vink dan meer aan. Hoort één betaling bij meer Splitser-regels, vink hem dan bij elk van die regels aan.
               </div>
             )}
-            {!loading && sorteerKandidaten(transactions, item, groep).length === 0 && (
+            {!loading && sorteerKandidaten(transactions, item, groep, tripId).length === 0 && (
               <div className="px-3 py-3 text-xs text-muted">
                 Geen afschrijvingen gevonden in de vakantieperiode (± 2 weken). Staat deze betaling al in de app?
                 Importeer anders eerst je bankafschrift van die periode.
               </div>
             )}
             {/* Beste kandidaten bovenaan: zelfde bedrag (of precies wat nog open staat), datum dichtbij. */}
-            {!loading && sorteerKandidaten(transactions, item, groep).map(({ tx, voorstel }) => {
+            {!loading && sorteerKandidaten(transactions, item, groep, tripId).map(({ tx, voorstel }) => {
               const elders = tx.tripId != null && tripId != null && tx.tripId !== tripId
               const waar = tx.tripId == null ? 'nog niet in deze vakantie' : elders ? `in ${tripNames[tx.tripId] ?? 'een andere vakantie'}` : ''
               const ook = ookBij(tx.id)
@@ -215,14 +215,16 @@ export function TripItemSheet({ item, items = [], transactions = [], myName, sta
  * regels met exact hetzelfde bedrag (dichtste datum eerst; gemarkeerd als
  * voorstel — ook als de bank pas dagen later boekte), dan de rest op datum.
  * Is er al iets gekoppeld, dan is ook precies het bedrag dat nog open staat
- * een voorstel: de tweede helft van een betaling in delen.
+ * een voorstel: de tweede helft van een betaling in delen. Bij een gelijke
+ * afstand gaat een transactie die al aan deze vakantie hangt voor; een
+ * verrekening met een reisgenoot is nooit de betaling van een regel.
  */
-function sorteerKandidaten(transactions, item, groep) {
+function sorteerKandidaten(transactions, item, groep, tripId) {
   const dagen = (a, b) => Math.abs((Date.parse(`${a}T00:00:00`) - Date.parse(`${b}T00:00:00`)) / 86400000)
   const open = groep && groep.transactions.length > 0 && groep.diff < -0.01 ? -groep.diff : null
   const past = (tx, bedrag) => bedrag != null && Math.abs((Number(tx.amount) || 0) - bedrag) <= 0.01
   return (transactions ?? [])
-    .filter(tx => tx.type === 'debit')
+    .filter(tx => tx.type === 'debit' && !isTripSettlement(tx))
     .map(tx => {
       const gelijk = past(tx, Number(item.amount) || 0) || past(tx, open)
       const afstand = dagen(item.date, tx.date)
@@ -232,7 +234,8 @@ function sorteerKandidaten(transactions, item, groep) {
     // Wat al gekoppeld is bovenaan, dan de voorstellen, dan de rest op datum.
     .sort((a, b) => (a.gekozen !== b.gekozen ? (a.gekozen ? -1 : 1)
       : a.voorstel !== b.voorstel ? (a.voorstel ? -1 : 1)
-      : a.afstand - b.afstand))
+      : a.afstand !== b.afstand ? a.afstand - b.afstand
+      : (b.tx.tripId === tripId) - (a.tx.tripId === tripId)))
 }
 
 // `vorm="vinkje"`: een vierkant hokje voor de bankregels (meer tegelijk mag);

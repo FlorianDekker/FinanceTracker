@@ -90,25 +90,30 @@ nieuwe komen erbij, verdwenen regels worden verwijderd. Meld het resultaat.
 
 Een Splitser-regel waar ík de betaler ben, is (meestal) ook een bankregel.
 Match: `tx.tripId === trip.id`, `type === 'debit'`, `|tx.amount − item.amount| ≤ 0.01`,
-datum binnen ±2 dagen; bij meerdere kandidaten de dichtstbijzijnde datum. Zet
-`item.matchedTxId`. Handmatig aanpasbaar in het regel-detail ("Welke
+datum binnen ±2 dagen (automatisch bij openen: ±10); bij meerdere kandidaten de
+dichtstbijzijnde datum. Zet `item.matchedTxId` (sinds v8 `matchedTxIds`).
+Automatisch koppelen kijkt alléén naar transacties die al aan de reis hangen
+(zie "Uitbreiding (26 nov 2026)"). Handmatig aanpasbaar in het regel-detail ("Welke
 banktransactie is dit?"): lijst van trip-transacties, of "geen".
 
 ## Rekenregels (puur, `src/utils/trips/costs.js`, getest)
 
 ```
 splitserShare   = Σ item.myShare
-bankNotCovered  = Σ tx.amount over trip-debits die door géén item gematcht zijn
-                  en niet isOpenClaim (voorgeschoten werkkosten tellen niet)
-myCost          = splitserShare + bankNotCovered
-bankOut         = Σ trip-debits (excl. open claims)
-bankIn          = Σ trip-credits (verrekeningen)
+bankNotCovered  = Σ tx.amount over trip-debits die door géén item gematcht zijn,
+                  geen verrekening zijn en niet isOpenClaim (voorgeschoten
+                  werkkosten tellen niet)
+bankRefunds     = Σ trip-credits die geen verrekening zijn (terugbetalingen)
+myCost          = splitserShare + bankNotCovered − bankRefunds
+bankOut         = Σ trip-debits (excl. open claims, incl. verrekeningen)
+bankIn          = Σ trip-credits (incl. verrekeningen)
 bankNet         = bankOut − bankIn
 reconcile       = bankNet − myCost      // ≈ 0 als alles verrekend is
 ```
 Per categorie: Splitser-regels op hun eigen categorie met `myShare`; niet-
-gedekte bankregels op hun categorie met `amount`. Per dag idem op datum.
-Zonder Splitser: `myCost = bankNet`.
+gedekte bankregels op hun categorie met `amount`, terugbetalingen negatief.
+Per dag idem op datum. Zonder Splitser: `myCost = bankNet` (verrekeningen
+inbegrepen). Zie "Uitbreiding (26 nov 2026)" voor de rol *verrekening*.
 
 ## Schermen
 
@@ -338,3 +343,86 @@ Splitser als diner en wijn gezet).
 - **Ook vanaf de bankkant** (`TxSplitserLinks` in het transactieformulier):
   bij een afschrijving die aan een vakantie met Splitser-regels hangt, vink je
   aan welke van jouw regels je ermee betaalde. Dezelfde `toggleTripItemMatch`.
+
+## Uitbreiding (26 nov 2026): fouten uit de code-review
+
+### Verrekening als rol van een banktransactie
+Vroeger telde met Splitser elke niet-gedekte afschrijving als eigen kosten en
+werd elke bijschrijving genegeerd. Twee fouten daarvan:
+- Reisgenoot betaalt het hotel (€400, jouw deel €200) en jij maakt €200 over:
+  `myCost` werd 400 (aandeel 200 + de overboeking 200).
+- €80 eigen uitgave en €50 terug van het hotel: `myCost` bleef 80.
+
+Nu heeft elke banktransactie binnen een reis een rol, het veld
+`transactions.tripRole` (geen index, geen schemawissel):
+- `'settlement'` = **verrekening** met reisgenoten, in beide richtingen (jij
+  maakt je deel over, of een reisgenoot betaalt jou terug). Telt níet in je
+  eigen kosten — wat het jou kostte staat al in Splitser — wel in `bankOut`/
+  `bankIn` en dus in de afstemming `reconcile`. Is nooit de betaling van een
+  Splitser-regel (niet in `suggestMatches`, niet in de kandidatenlijst).
+- `null` = gewoon: een afschrijving is een eigen uitgave, een bijschrijving
+  een terugbetaling die je eigen kosten verlaagt (`bankRefunds`).
+
+Zonder Splitser verandert er niets: `myCost = bankNet`, verrekeningen
+inbegrepen (dan is er geen andere bron voor "jouw deel").
+
+In het vakantiedetail, tab **Bank**, staat bij elke transactie die niet gedekt
+en geen lopende declaratie is een schakelaar **⇄ verrekening**
+(`setTripTxRole`). Tab **Regels** toont terugbetalingen als negatieve bankregel
+(badge "terug"); boven de donut staat een melding zolang er met Splitser
+bijschrijvingen als terugbetaling meetellen. `tripCosts` levert daarvoor ook
+`bankRefunds`, `refundTxIds` en `settlementTxIds`.
+
+**Let op, bewuste gedragswijziging:** een bestaande reis met Splitser waarin
+een verrekening van een reisgenoot als bijschrijving hangt, krijgt lagere
+kosten tot je die bijschrijving op verrekening zet.
+
+### Automatisch koppelen: minder gretig
+`autoMatchTripItems` (draait bij elke opening van het detail) koppelt alleen
+nog aan banktransacties die al aan déze reis hangen; een losse betaling met
+toevallig hetzelfde bedrag krijgt dus niet meer stilletjes een `tripId`.
+Wie met de hand een bankregel bij een Splitser-regel uitvinkt (of "Nog niet
+gekoppeld" kiest), komt in `tripItems.rejectedTxIds`; die stelt automatisch
+koppelen bij die regel niet opnieuw voor. Opnieuw aanvinken haalt hem daar
+weer uit. Regels op "contant" (`noBank`) slaat automatisch koppelen over. Bij
+een gelijke kandidaat (zelfde bedrag, zelfde afstand) wint een transactie die
+al aan de reis hangt (`suggestMatches(…, { tripId })`, en zo ook gesorteerd
+in `TripItemSheet`).
+
+### Geen verweesde koppelingen
+Een transactie die verdwijnt of de reis verlaat, verdwijnt ook uit
+`tripItems.matchedTxIds` (`forgetTripItemLinks` in `useTrips.js`):
+- `deleteTransaction`/`bulkDeleteTransactions` (useTransactions.js); het
+  teruggegeven undo-object draagt de regels mee in `tripItemLinks`, en
+  `restoreTransactions` zet ze terug (dat veld komt nooit in de database);
+- uit de selectie van de reis halen (`koppel` via `setTripTransactions`,
+  `updateTrip`, `deleteTrip`);
+- verhuizen naar een andere reis (`toggleTripItemMatch`, en `koppel` als een
+  transactie uit een andere reis wordt gekozen).
+Níet afgedekt: een andere vakantie kiezen in het transactieformulier
+(`TransactionForm` → `updateTransaction`) en `bulkSetTrip` op het
+Transacties-scherm. Die laten een verwijzing in de oude reis staan; ze vallen
+buiten de kosten (`tripCosts` telt alleen transacties van de reis zelf).
+
+### Splitser-parser
+- Een regel die op een komma eindigt is onaf (afgebroken deelnemerslijst) en
+  wordt altijd aan de volgende tekstregel geplakt. Voorheen werd hij met te
+  weinig deelnemers geaccepteerd en belandde het restant vóór de volgende
+  regel (verkeerde betaler en omschrijving).
+- Per regel: Σ aandelen moet in hele centen gelijk zijn aan het bedrag
+  (`shareSum`); anders een waarschuwing in het importresultaat.
+
+### Herimport: eerst de diff, dan bevestigen
+De importsheet toont na het lezen wat er nieuw is, wat blijft en wat
+verdwijnt (met de verdwijnende regels erbij). Verdwijnen er regels, dan vraagt
+hij bevestiging; `importSplitserRows` weigert zonder `confirmRemoval: true`
+(fout met `code: 'SPLITSER_REMOVAL_UNCONFIRMED'`) en schrijft dan niets.
+`diffSplitserRows` matcht na `rowKey` nog op datum + bedrag als dat paar aan
+beide kanten uniek is (een hernoemde of eerder verkeerd gelezen regel): die
+houdt categorie en koppeling, en krijgt de nieuwe omschrijving, betaler,
+deelnemers en aandeel.
+
+Tests: `trips.test.mjs` (verrekening en terugbetaling in `tripCosts`),
+`trips-flow.test.mjs` (automatisch koppelen, afwijzen, opruimen bij
+verwijderen/undo/loskoppelen/verhuizen, `setTripTxRole`, herimport),
+`trips-splitser.test.mjs` (afgebroken deelnemerslijst, aandelen-check).
