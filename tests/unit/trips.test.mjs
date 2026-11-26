@@ -155,6 +155,46 @@ await t('een lopende declaratie telt nergens mee', () => {
   assert.equal(c.myCost, 100)
   assert.equal(c.openClaimCount, 1)
 })
+await t('verrekening: mijn overboeking voor het hotel van een reisgenoot telt niet dubbel', () => {
+  // Sterre betaalt het hotel (€400), mijn deel is €200 en dat maak ik over.
+  const items = [{ id: 1, date: '2026-07-11', amount: 400, myShare: 200, category: 'vakantie', subcategory: 'overnachting', payer: 'Sterre', matchedTxIds: [] }]
+  const overboeking = bank(1, '2026-07-14', 200, { category: 'bankoverschrijving', tripRole: 'settlement' })
+  const c = K.tripCosts({ items, transactions: [overboeking], from: '2026-07-11', to: '2026-07-14' })
+  assert.equal(c.myCost, 200, 'alleen mijn deel, niet 400')
+  assert.equal(c.bankNotCovered, 0)
+  assert.equal(c.bankOut, 200, 'de overboeking staat wel in de bankcijfers')
+  assert.equal(c.reconcile, 0, 'en sluit precies aan op Splitser')
+  assert.deepEqual(c.settlementTxIds, [1])
+  assert.equal(K.round2(c.perCategory.reduce((s, r) => s + r.mine, 0)), c.myCost)
+  // Zonder de rol was het de oude fout: 400.
+  const fout = K.tripCosts({ items, transactions: [{ ...overboeking, tripRole: null }] })
+  assert.equal(fout.myCost, 400)
+})
+await t('terugbetaling: een bijschrijving zonder verrekening-rol verlaagt mijn kosten', () => {
+  const items = [{ id: 1, date: '2026-07-11', amount: 60, myShare: 30, category: 'vakantie', subcategory: '', payer: 'Dani', matchedTxIds: [] }]
+  const txs = [
+    bank(1, '2026-07-12', 80, { subcategory: 'activiteiten' }),
+    bank(2, '2026-07-15', 50, { type: 'credit', category: 'vakantie', subcategory: 'overnachting' }),   // hotel stort terug
+    bank(3, '2026-07-16', 30, { type: 'credit', category: 'bankoverschrijving', tripRole: 'settlement' }),  // Dani verrekent
+  ]
+  const c = K.tripCosts({ items, transactions: txs, from: '2026-07-11', to: '2026-07-16' })
+  assert.equal(c.bankNotCovered, 80)
+  assert.equal(c.bankRefunds, 50)
+  assert.equal(c.myCost, 60, '30 (Splitser) + 80 − 50, de verrekening telt niet')
+  assert.equal(c.bankIn, 80, 'bankIn telt terugbetaling én verrekening')
+  assert.equal(c.bankNet, 0)
+  assert.equal(c.reconcile, -60)
+  assert.deepEqual(c.refundTxIds, [2])
+  assert.equal(K.round2(c.perCategory.reduce((s, r) => s + r.mine, 0)), c.myCost, 'de verdeling telt op tot myCost')
+  assert.equal(K.round2(c.perDay.reduce((s, r) => s + r.amount, 0)), c.myCost, 'per dag ook')
+})
+await t('zonder Splitser telt een verrekening gewoon mee in bank netto', () => {
+  const c = K.tripCosts({
+    transactions: [bank(1, '2026-07-11', 400), bank(2, '2026-07-12', 200, { type: 'credit', tripRole: 'settlement' })],
+  })
+  assert.equal(c.myCost, 200, 'zonder Splitser is de verrekening het enige spoor van "mijn deel"')
+  assert.equal(c.reconcile, 0)
+})
 await t('matchen op bedrag en datum, dichtstbijzijnde wint', () => {
   const items = [
     { id: 10, date: '2026-07-12', amount: 58.5, payer: 'Florian' },
