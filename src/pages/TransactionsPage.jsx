@@ -10,6 +10,7 @@ import { useCategories } from '../hooks/useCategories'
 import { useMonth } from '../hooks/useMonth'
 import { useMonthSwipe } from '../hooks/useMonthSwipe'
 import { useToast } from '../hooks/useToast'
+import { useTapGuard, isBewogen } from '../hooks/useTapGuard'
 import { CLAIM_STATUSES, isOpenClaim } from '../utils/claims'
 import { groupTransactionsByDay, monthTotals } from '../utils/transactionGrouping'
 import { ClaimBadge } from '../components/transactions/ClaimBadge'
@@ -45,6 +46,7 @@ export function TransactionsPage() {
   const txTouchStart = useRef(null)
   const longPressTimer = useRef(null)
   const longPressFired = useRef(false)
+  const { guard, block } = useTapGuard()
 
   // Selectiemodus voor bulk-bewerken.
   const [selectMode, setSelectMode] = useState(false)
@@ -137,16 +139,23 @@ export function TransactionsPage() {
     }
   }
 
-  function handleRowTouchEnd(e, tx) {
+  // De actie zelf zit in onClick (tik, muis én Enter/Spatie). Hier beslissen
+  // we alleen of de aanraking lang indrukken of een veeg was; dan blokkeren
+  // we de klik die de browser er nog achteraan stuurt.
+  function handleRowTouchEnd(e) {
     if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null }
-    if (longPressFired.current) { longPressFired.current = false; txTouchStart.current = null; return }
     const s = txTouchStart.current
     txTouchStart.current = null
-    if (!s) return
-    const moved = Math.abs(e.changedTouches[0].clientX - s.x) >= 8 ||
-      Math.abs(e.changedTouches[0].clientY - s.y) >= 8 ||
-      Math.abs(window.scrollY - s.scrollY) >= 3
-    if (moved) return
+    const t = e.changedTouches[0]
+    const lang = longPressFired.current
+    longPressFired.current = false
+    if (lang || isBewogen(s, { x: t.clientX, y: t.clientY, scrollY: window.scrollY })) {
+      block()
+      if (e.cancelable) e.preventDefault()
+    }
+  }
+
+  function handleRowClick(tx) {
     if (selectMode) toggleSelect(tx.id)
     else setEditing(tx)
   }
@@ -326,8 +335,9 @@ export function TransactionsPage() {
                     data-tx-id={tx.id}
                     onTouchStart={handleRowTouchStart}
                     onTouchMove={handleRowTouchMove}
-                    onTouchEnd={e => handleRowTouchEnd(e, tx)}
+                    onTouchEnd={handleRowTouchEnd}
                     onTouchCancel={handleRowTouchCancel}
+                    onClick={guard(() => handleRowClick(tx))}
                     className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-surface"
                   >
                     {selectMode && (

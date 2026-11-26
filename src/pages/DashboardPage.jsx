@@ -17,6 +17,7 @@ import { ReceiptViewer } from '../components/receipts/ReceiptViewer'
 import { db } from '../db/db'
 import { countsInTotals } from '../utils/claims'
 import { useOutstandingClaims } from '../hooks/useClaims'
+import { useTapGuard } from '../hooks/useTapGuard'
 
 export function DashboardPage() {
   const { year, month, animDir, isCurrentMonth, goMonth, goToNow } = useMonth()
@@ -26,7 +27,7 @@ export function DashboardPage() {
   const [viewerId, setViewerId] = useState(null)
   const [view, setView] = useState('cards')
   const listRef = useRef(null)
-  const catTouchStart = useRef(null)
+  const { touchProps, guard } = useTapGuard()
 
   const stats = useBudgetStats(year, month)
   const claims = useOutstandingClaims()
@@ -36,7 +37,6 @@ export function DashboardPage() {
     [],
   )
   const expenseStats = stats.filter(c => c.type === 'expense')
-  const voorschotStat = stats.find(c => c.key === 'voorschot')
   const totalBudget = expenseStats.reduce((s, c) => s + c.budget, 0)
   const totalSpent = expenseStats.reduce((s, c) => s + c.spent, 0)
   const totalRemaining = totalBudget - totalSpent
@@ -201,15 +201,6 @@ export function DashboardPage() {
                 <CategoryCard key={cat.key} cat={cat} onClick={() => setSelectedCat(cat)} />
               ))}
             </div>
-
-            {voorschotStat && voorschotStat.spent > 0 && (
-              <div className="mt-4">
-                <div className="text-[10px] font-semibold uppercase tracking-widest mb-2 px-1" style={{ color: 'var(--color-muted)' }}>Voorschot</div>
-                <div className="grid grid-cols-3 gap-3">
-                  <CategoryCard cat={voorschotStat} onClick={() => setSelectedCat(voorschotStat)} />
-                </div>
-              </div>
-            )}
           </div>
         ) : (
           <div className="px-4 pb-6 pt-2">
@@ -219,37 +210,13 @@ export function DashboardPage() {
                   key={cat.key}
                   className="w-full text-left"
                   style={i < expenseStats.length - 1 ? { borderBottom: '1px solid var(--color-border)' } : {}}
-                  onTouchStart={e => { catTouchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, scrollY: window.scrollY } }}
-                  onTouchEnd={e => {
-                    if (!catTouchStart.current) return
-                    const s = catTouchStart.current; catTouchStart.current = null
-                    if (Math.abs(e.changedTouches[0].clientX - s.x) < 8 && Math.abs(e.changedTouches[0].clientY - s.y) < 8 && Math.abs(window.scrollY - s.scrollY) < 3) setSelectedCat(cat)
-                  }}
-                  onTouchCancel={() => { catTouchStart.current = null }}
+                  {...touchProps}
+                  onClick={guard(() => setSelectedCat(cat))}
                 >
                   <CategoryRow category={cat} />
                 </button>
               ))}
             </div>
-            {voorschotStat && (
-              <div className="mt-4">
-                <div className="text-[10px] font-semibold uppercase tracking-widest mb-2 px-1" style={{ color: 'var(--color-muted)' }}>Voorschot</div>
-                <div className="card overflow-hidden">
-                  <button
-                    className="w-full text-left"
-                    onTouchStart={e => { catTouchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, scrollY: window.scrollY } }}
-                    onTouchEnd={e => {
-                      if (!catTouchStart.current) return
-                      const s = catTouchStart.current; catTouchStart.current = null
-                      if (Math.abs(e.changedTouches[0].clientX - s.x) < 8 && Math.abs(e.changedTouches[0].clientY - s.y) < 8 && Math.abs(window.scrollY - s.scrollY) < 3) setSelectedCat(voorschotStat)
-                    }}
-                    onTouchCancel={() => { catTouchStart.current = null }}
-                  >
-                    <CategoryRow category={voorschotStat} />
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>
@@ -375,7 +342,7 @@ function ExpectedSheet({ unpaid, paid, total, onClose }) {
                   <span className="text-lg">{r.icon}</span>
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-semibold truncate" style={{ color: 'var(--color-text)' }}>{r.label}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>{r.note && r.note !== r.label ? r.note : `${r.monthCount} maanden`}</div>
+                    <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>{r.interval > 1 ? `per ${r.intervalLabel}` : r.note && r.note !== r.label ? r.note : `${r.monthCount} maanden`}</div>
                   </div>
                   <div className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-red)' }}>
                     {euro(r.amount)}
@@ -402,7 +369,7 @@ function ExpectedSheet({ unpaid, paid, total, onClose }) {
                   <span className="text-lg">{r.icon}</span>
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-medium truncate" style={{ color: 'var(--color-muted)' }}>{r.label}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>{r.note && r.note !== r.label ? r.note : `${r.monthCount} maanden`}</div>
+                    <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>{r.interval > 1 ? `per ${r.intervalLabel}` : r.note && r.note !== r.label ? r.note : `${r.monthCount} maanden`}</div>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-sm tabular-nums" style={{ color: 'var(--color-muted)' }}>{euro(r.amount)}</span>
