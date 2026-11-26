@@ -1,12 +1,11 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { parseBankFile, parseGenericCsv, BANK_LABELS } from '../utils/parsers'
 import { categorizeWithLearning, SALARY_THRESHOLD } from '../utils/categorizer'
-import { getExistingKeys, getExistingAccounts, dedupKey } from '../utils/importHelpers'
+import { getExistingTransactions, splitDuplicates, saveImport } from '../utils/importHelpers'
 import { markOwnTransfers, collectKnownAccounts } from '../utils/ownTransfers'
 import { addOwnName, useOwnNames } from '../components/settings/OwnNamesSheet'
-import { bulkAddTransactions } from '../hooks/useTransactions'
-import { recordEvent, bulkRecordEvents } from '../utils/merchantLearning'
+import { withRecentHistory } from '../utils/merchantLearning'
 import { euro, fmtDate, fmtTimestamp } from '../utils/formatters'
 import { useCategories } from '../hooks/useCategories'
 import { PageWrapper } from '../components/layout/PageWrapper'
@@ -62,6 +61,17 @@ export function ImportPage() {
   const [bron, setBron] = useState(null)     // { bank, warnings, count, skipped, note }
   const [mapper, setMapper] = useState(null) // openstaande kolommapper
   const [helpOpen, setHelpOpen] = useState(false)
+  // Rijen die als "al in de app" zijn overgeslagen; per rij kun je ze toch
+  // importeren. { tx, _did } met een stabiel id voor de key.
+  const [duplicates, setDuplicates] = useState([])
+  const [dupOpen, setDupOpen] = useState(false)
+  // Dubbeltik op Opslaan: de state zet de knop uit, de ref vangt de tweede
+  // tik op die binnenkomt voordat React opnieuw heeft gerenderd.
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const forcingRef = useRef(new Set())        // _did's die nu "toch" geïmporteerd worden
+  const nextRidRef = useRef(0)
+  const knownAccountsRef = useRef(new Set())  // eigen rekeningen van de lopende import
   const submittedBatches = useSubmittedBatches()
   const showConfidence = useLiveQuery(() => db.settings.get('showConfidence').then(r => r?.value ?? false), [])
   const userRules = useLiveQuery(() => db.rules.toArray(), [], [])
@@ -90,16 +100,10 @@ export function ImportPage() {
     [catMap, isActiveKey, userRules, salaryThreshold]
   )
 
-  // Dedup, categoriseer en toon het reviewscherm. `info` beschrijft waar de
-  // rijen vandaan komen (bank, waarschuwingen) en komt boven de lijst te staan.
-  const toReview = useCallback(async (parsed, info) => {
-    const existingKeys = await getExistingKeys()
-    const newOnes = parsed.filter(tx => !existingKeys.has(dedupKey(tx.date, tx.amount, tx.type)))
-    if (newOnes.length === 0) {
-      setError(`Alle ${parsed.length} transacties uit dit bestand staan al in je app.`)
-      return
-    }
-    const withCats = await Promise.all(newOnes.map(async raw => {
+  // Categoriseer rijen en herken eigen overboekingen. Gebruikt voor de nieuwe
+  // rijen van een import en voor een overgeslagen rij die je toch importeert.
+  const prepareRows = useCallback(async (rows, knownAccounts) => {
+    const withCats = await Promise.all(rows.map(async raw => {
       // De eigen export van de app heeft geen merchant maar wel een note.
       const tx = raw.merchant ? raw : { ...raw, merchant: raw.note ?? '' }
       if (tx.category && catMap[tx.category]) {
@@ -119,24 +123,55 @@ export function ImportPage() {
     // uitgave: categorie wordt de overboekingsrol. `_originalCategory` blijft
     // staan op wat de gewone categorisering zou kiezen, zodat uitzetten in de
     // review (zie toggleOwnTransfer) daar precies op teruggrijpt.
-    const existingAccounts = await getExistingAccounts()
-    const knownAccounts = collectKnownAccounts(
-      existingAccounts.map(account => ({ account })),
-      newOnes.map(tx => ({ account: tx.account })),
-    )
     const transferKey = byRole.transfer?.key
-    const withTransfers = markOwnTransfers(withCats, { knownAccounts, ownNames }).map(tx => (
+    return markOwnTransfers(withCats, { knownAccounts, ownNames }).map(tx => (
       tx.isOwnTransfer && transferKey
         ? { ...tx, category: transferKey, subcategory: '', confidence: 'high', confidencePct: 100, needsManual: false, source: 'own-transfer' }
         : tx
     ))
-
-    // Stabiel per rij, ook als je er later een aantal wegveegt (idx schuift dan op).
-    setPending(withTransfers.map((tx, i) => ({ ...tx, _rid: i })))
-    setSkipped([])
-    setBron({ ...info, count: newOnes.length, skipped: parsed.length - newOnes.length })
-    setStep('review')
   }, [byRole, catMap, classifyOptions, ownNames])
+
+  // Dedup, categoriseer en toon het reviewscherm. `info` beschrijft waar de
+  // rijen vandaan komen (bank, waarschuwingen) en komt boven de lijst te staan.
+  const toReview = useCallback(async (parsed, info) => {
+    const existing = await getExistingTransactions()
+    const { fresh, duplicates: dubbel } = splitDuplicates(parsed, existing)
+    // Eigen rekeningen: alles wat al in de app staat plus alle rekeningen uit
+    // dit bestand (ook die van de overgeslagen rijen).
+    const knownAccounts = collectKnownAccounts(existing, parsed)
+    // De recente leerhistorie één keer laden voor alle rijen samen.
+    const prepared = await withRecentHistory(() => prepareRows(fresh, knownAccounts))
+
+    knownAccountsRef.current = knownAccounts
+    nextRidRef.current = prepared.length
+    forcingRef.current = new Set()
+    // Stabiel per rij, ook als je er later een aantal wegveegt (idx schuift dan op).
+    setPending(prepared.map((tx, i) => ({ ...tx, _rid: i })))
+    setSkipped([])
+    setDuplicates(dubbel.map((tx, i) => ({ tx, _did: i })))
+    setDupOpen(false)
+    setBron({ ...info, count: fresh.length })
+    setStep('review')
+  }, [prepareRows])
+
+  // "Toch importeren" bij een als duplicaat overgeslagen rij: categoriseren
+  // en achteraan de reviewlijst zetten.
+  async function forceImport(did) {
+    const item = duplicates.find(d => d._did === did)
+    if (!item || forcingRef.current.has(did)) return
+    forcingRef.current.add(did)
+    let row
+    try {
+      [row] = await prepareRows([item.tx], knownAccountsRef.current)
+    } catch (err) {
+      forcingRef.current.delete(did)
+      setError(`Toch importeren mislukt: ${err.message}`)
+      return
+    }
+    const rid = nextRidRef.current++
+    setDuplicates(d => d.filter(x => x._did !== did))
+    setPending(p => [...p, { ...row, _rid: rid }])
+  }
 
   const handleFile = useCallback(async e => {
     setError(null)
@@ -201,31 +236,49 @@ export function ImportPage() {
   }
 
   async function handleSave() {
-    const txs = pending.map(stripReviewFields)
-    const ids = await bulkAddTransactions(txs)
-    // Learn from all reviewed transactions
-    await bulkRecordEvents(pending)
+    if (savingRef.current || pending.length === 0) return
+    savingRef.current = true
+    setSaving(true)
+    setError(null)
+    try {
+      const txs = pending.map(stripReviewFields)
+      // Transacties en leergeschiedenis samen, in één Dexie-transactie. Hier
+      // pas leren: een categorie die je in de review aanpast telt zo één keer
+      // (als correctie, via _originalCategory), en niet als je nooit opslaat.
+      const ids = await saveImport(txs, pending)
 
-    // Gekoppelde bulkbetalingen: klopt het bedrag precies, dan sluiten we de
-    // batch hier meteen af. Wijkt het af, dan blijft hij openstaan en maak je
-    // hem op het declaratiescherm af (daar kies je welke zijn afgekeurd).
-    let openstaand = 0
-    for (let i = 0; i < txs.length; i++) {
-      const tx = txs[i]
-      if (claimStatusOf(tx) !== 'payout' || tx.claimBatchId == null) continue
-      const batch = (submittedBatches ?? []).find(b => b.id === tx.claimBatchId)
-      if (batch && amountsMatch(tx.amount, batch.expectedTotal)) {
-        await closeBatchWithPayout({ batchId: batch.id, transactionId: ids[i] })
-      } else {
-        openstaand += 1
+      // Gekoppelde bulkbetalingen: klopt het bedrag precies, dan sluiten we de
+      // batch hier meteen af. Wijkt het af, dan blijft hij openstaan en maak je
+      // hem op het declaratiescherm af (daar kies je welke zijn afgekeurd).
+      let openstaand = 0
+      for (let i = 0; i < txs.length; i++) {
+        const tx = txs[i]
+        if (claimStatusOf(tx) !== 'payout' || tx.claimBatchId == null) continue
+        const batch = (submittedBatches ?? []).find(b => b.id === tx.claimBatchId)
+        if (batch && amountsMatch(tx.amount, batch.expectedTotal)) {
+          // De transacties staan er al: lukt afsluiten niet, dan blijft de
+          // batch open (en niet "Opslaan mislukt", want dan sla je dubbel op).
+          try {
+            await closeBatchWithPayout({ batchId: batch.id, transactionId: ids[i] })
+          } catch {
+            openstaand += 1
+          }
+        } else {
+          openstaand += 1
+        }
       }
-    }
 
-    setPayoutHint(openstaand
-      ? `${openstaand} ${openstaand === 1 ? 'uitbetaling wijkt' : 'uitbetalingen wijken'} af van het verwachte bedrag — rond ze af bij Declaraties.`
-      : null)
-    setSaved(txs.length)
-    setStep('done')
+      setPayoutHint(openstaand
+        ? `${openstaand} ${openstaand === 1 ? 'uitbetaling wijkt' : 'uitbetalingen wijken'} af van het verwachte bedrag — rond ze af bij Declaraties.`
+        : null)
+      setSaved(txs.length)
+      setStep('done')
+    } catch (err) {
+      setError(`Opslaan mislukt: ${err.message}`)
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
   }
 
   // Veeg-naar-links in de review: rij niet opslaan, gewoon uit de lijst halen.
@@ -275,17 +328,14 @@ export function ImportPage() {
     setPayoutIdx(null)
   }
 
+  // Alleen de rij aanpassen; leren gebeurt bij Opslaan (handleSave), waar
+  // _originalCategory er een correctie van maakt.
   function handleCategoryChange(idx, category, subcategory) {
     const tx = pending[idx]
-    const wasCorrection = tx._originalCategory !== category
     setPending(p => p.map((t, i) => i === idx
       ? { ...t, category, subcategory, confidence: 'high', _originalCategory: tx._originalCategory, source: 'learned', eventCount: (tx.eventCount ?? 0) + 1 }
       : t
     ))
-    // Learn immediately
-    recordEvent(tx.merchant, category, subcategory, tx.amount, tx.type, tx.remi,
-      wasCorrection ? { was: true, from: tx._originalCategory } : null
-    )
     setEditIdx(null)
   }
 
@@ -296,7 +346,7 @@ export function ImportPage() {
           <div style={{ filter: 'drop-shadow(0 0 20px rgba(48, 209, 88, 0.4))' }}><span className="text-5xl">✅</span></div>
           <p className="text-lg font-semibold">{saved} transacties opgeslagen!</p>
           {payoutHint && <p className="text-xs text-orange text-center px-8">{payoutHint}</p>}
-          <button onClick={() => { setStep('upload'); setPending([]); setSkipped([]); setBron(null) }}
+          <button onClick={() => { setStep('upload'); setPending([]); setSkipped([]); setDuplicates([]); setBron(null) }}
             className="text-green text-sm">Nog een bestand importeren</button>
         </div>
       </PageWrapper>
@@ -311,7 +361,7 @@ export function ImportPage() {
             <div className="font-bold" style={{ color: 'var(--color-text)' }}>{pending.length} nieuwe transacties</div>
             <div className="text-xs text-muted truncate">
               {bankLabel(bron?.bank)}
-              {bron?.skipped > 0 && ` · ${bron.skipped} al in de app`}
+              {duplicates.length > 0 && ` · ${duplicates.length} al in de app`}
               {' · tik een rij voor de categorie · veeg naar links om over te slaan'}
             </div>
             {skipped.length > 0 && (
@@ -320,10 +370,14 @@ export function ImportPage() {
               </div>
             )}
           </div>
-          <button onClick={handleSave} disabled={pending.length === 0} className="btn-accent text-sm rounded-lg px-4 py-2 disabled:opacity-40">
-            Opslaan
+          <button onClick={handleSave} disabled={saving || pending.length === 0} className="btn-accent text-sm rounded-lg px-4 py-2 disabled:opacity-40">
+            {saving ? 'Opslaan…' : 'Opslaan'}
           </button>
         </div>
+
+        {error && (
+          <div role="alert" className="mx-4 mt-3 bg-red/20 border border-red rounded-lg p-3 text-sm text-red">{error}</div>
+        )}
 
         {(bron?.note || bron?.warnings?.length > 0 || bron?.tenNameVan) && (
           <div className="px-4 py-2 text-[11px] text-muted" style={{ background: 'var(--color-surface-2)' }}>
@@ -340,7 +394,9 @@ export function ImportPage() {
         <div className="divide-y divide-border">
           {pending.length === 0 && (
             <div className="px-4 py-10 text-center text-sm text-muted">
-              Alles overgeslagen — herstel een rij of kies een ander bestand.
+              {skipped.length === 0 && duplicates.length > 0
+                ? `Alle ${duplicates.length} transacties uit dit bestand staan al in je app. Klopt er een niet? Importeer hem hieronder toch.`
+                : 'Alles overgeslagen — herstel een rij of kies een ander bestand.'}
             </div>
           )}
           {pending.map((tx, idx) => {
@@ -448,6 +504,48 @@ export function ImportPage() {
             )
           })}
         </div>
+
+        {duplicates.length > 0 && (
+          <div className="card overflow-hidden mx-4 my-4">
+            <button
+              onClick={() => setDupOpen(o => !o)}
+              aria-expanded={dupOpen}
+              className="w-full flex items-center gap-3 px-4 py-3 text-left"
+            >
+              <span className="text-xl">🗂️</span>
+              <div className="flex-1 min-w-0">
+                <div className="text-sm">{duplicates.length} overgeslagen: al in de app</div>
+                <div className="text-xs text-muted">Zelfde datum, bedrag en richting (en rekening) als een bestaande transactie</div>
+              </div>
+              <span className="text-sm text-muted">{dupOpen ? '⌃' : '⌄'}</span>
+            </button>
+            {dupOpen && (
+              <div className="divide-y divide-border" style={{ borderTop: '1px solid var(--color-border)' }}>
+                {duplicates.map(({ tx, _did }) => (
+                  <div key={_did} className="flex items-center gap-3 px-4 py-3">
+                    <div className="w-20 shrink-0">
+                      <div className="text-xs text-muted">{fmtDate(tx.date)}</div>
+                      <div className={`text-sm font-semibold ${tx.type === 'credit' ? 'text-green' : ''}`} style={tx.type !== 'credit' ? { color: 'var(--color-text)' } : {}}>
+                        {tx.type === 'credit' ? '+' : '-'}{euro(tx.amount)}
+                      </div>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm truncate">{tx.merchant || tx.note}</div>
+                      {tx.account && <div className="text-[11px] text-muted truncate">{tx.account}</div>}
+                    </div>
+                    <button
+                      onClick={() => forceImport(_did)}
+                      disabled={saving}
+                      className="shrink-0 text-xs text-green font-medium disabled:opacity-40"
+                    >
+                      Toch importeren
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <Sheet
           open={payoutIdx !== null}
