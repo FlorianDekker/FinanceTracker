@@ -1,94 +1,43 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
-import { countsInTotals } from '../../utils/claims'
 import { euro, fmtDate } from '../../utils/formatters'
 import { MONTHS_LONG } from '../../constants/categories'
 import { useCategories } from '../../hooks/useCategories'
+import { useToday } from '../../hooks/useToday'
+import { berekenRecords } from '../../utils/chartMath'
+
+function formatMonth(key) {
+  const [y, m] = key.split('-')
+  return `${MONTHS_LONG[parseInt(m) - 1]} ${y}`
+}
 
 export function RecordsChart() {
-  const txs = useLiveQuery(() => db.transactions.filter(countsInTotals).toArray(), [])
-  const { catMap } = useCategories()
+  const txs = useLiveQuery(() => db.transactions.toArray(), [])
+  const { catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
+  const today = useToday()
 
   if (!txs) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
-  const debits = txs.filter(t => t.type === 'debit' && t.category !== 'bankoverschrijving')
+  // Zelfde definitie van uitgave als het dashboard; maandrecords alleen over
+  // afgesloten, volledige maanden (utils/chartMath.js).
+  const r = berekenRecords(txs, catMap, transferKey, today.iso)
+  if (!r) return <div className="text-center text-muted py-12 text-sm">Geen uitgaven</div>
 
-  if (debits.length === 0) return <div className="text-center text-muted py-12 text-sm">Geen uitgaven</div>
-
-  // Biggest single transaction
-  const biggest = debits.reduce((max, t) => t.amount > max.amount ? t : max, debits[0])
-  const biggestCat = catMap[biggest.category]
-
-  // Most expensive day
-  const dayMap = new Map()
-  for (const t of debits) {
-    dayMap.set(t.date, (dayMap.get(t.date) ?? 0) + t.amount)
-  }
-  let expensiveDay = { date: '', amount: 0 }
-  for (const [date, amount] of dayMap) {
-    if (amount > expensiveDay.amount) expensiveDay = { date, amount }
-  }
-
-  // Cheapest day (with spending)
-  let cheapDay = { date: '', amount: Infinity }
-  for (const [date, amount] of dayMap) {
-    if (amount < cheapDay.amount) cheapDay = { date, amount }
-  }
-
-  // Monthly totals
-  const monthMap = new Map()
-  for (const t of debits) {
-    const key = t.date.slice(0, 7)
-    monthMap.set(key, (monthMap.get(key) ?? 0) + t.amount)
-  }
-  let expensiveMonth = { key: '', amount: 0 }
-  let cheapMonth = { key: '', amount: Infinity }
-  for (const [key, amount] of monthMap) {
-    if (amount > expensiveMonth.amount) expensiveMonth = { key, amount }
-    if (amount < cheapMonth.amount) cheapMonth = { key, amount }
-  }
-
-  // Most frequent category
-  const catCount = new Map()
-  for (const t of debits) {
-    catCount.set(t.category, (catCount.get(t.category) ?? 0) + 1)
-  }
-  let topCatKey = ''
-  let topCatCount = 0
-  for (const [key, count] of catCount) {
-    if (count > topCatCount) { topCatKey = key; topCatCount = count }
-  }
-  const topCat = catMap[topCatKey]
-
-  // Most spent category (total)
-  const catSpend = new Map()
-  for (const t of debits) {
-    catSpend.set(t.category, (catSpend.get(t.category) ?? 0) + t.amount)
-  }
-  let topSpendKey = ''
-  let topSpendAmt = 0
-  for (const [key, amt] of catSpend) {
-    if (amt > topSpendAmt) { topSpendKey = key; topSpendAmt = amt }
-  }
-  const topSpendCat = catMap[topSpendKey]
-
-  // Total transactions & total spent
-  const totalSpent = debits.reduce((s, t) => s + t.amount, 0)
-
-  function formatMonth(key) {
-    const [y, m] = key.split('-')
-    return `${MONTHS_LONG[parseInt(m) - 1]} ${y}`
-  }
+  const biggestCat = catMap[r.grootste.category]
+  const topCat = r.vaakst ? catMap[r.vaakst.key] : null
+  const topSpendCat = r.meest ? catMap[r.meest.key] : null
+  const geenMaand = { value: '—', sub: 'nog geen afgesloten maand' }
 
   const records = [
-    { icon: '💸', label: 'Grootste transactie', value: euro(biggest.amount), sub: `${biggest.note || biggestCat?.label} · ${fmtDate(biggest.date)}` },
-    { icon: '📅', label: 'Duurste dag', value: euro(expensiveDay.amount), sub: fmtDate(expensiveDay.date) },
-    { icon: '🌱', label: 'Goedkoopste dag', value: euro(cheapDay.amount), sub: fmtDate(cheapDay.date) },
-    { icon: '📈', label: 'Duurste maand', value: euro(expensiveMonth.amount), sub: formatMonth(expensiveMonth.key) },
-    { icon: '📉', label: 'Goedkoopste maand', value: euro(cheapMonth.amount), sub: formatMonth(cheapMonth.key) },
-    { icon: '🔄', label: 'Meeste transacties', value: `${topCatCount}x`, sub: `${topCat?.icon} ${topCat?.label}` },
-    { icon: '🏆', label: 'Meeste uitgegeven aan', value: euro(topSpendAmt), sub: `${topSpendCat?.icon} ${topSpendCat?.label}` },
-    { icon: '📊', label: 'Totaal ooit uitgegeven', value: euro(totalSpent), sub: `${debits.length} transacties` },
+    { icon: '💸', label: 'Grootste transactie', value: euro(r.grootste.amount), sub: `${r.grootste.note || biggestCat?.label} · ${fmtDate(r.grootste.date)}` },
+    { icon: '📅', label: 'Duurste dag', ...(r.duursteDag ? { value: euro(r.duursteDag.amount), sub: fmtDate(r.duursteDag.date) } : { value: '—', sub: '' }) },
+    { icon: '🌱', label: 'Goedkoopste dag', ...(r.goedkoopsteDag ? { value: euro(r.goedkoopsteDag.amount), sub: fmtDate(r.goedkoopsteDag.date) } : { value: '—', sub: '' }) },
+    { icon: '📈', label: 'Duurste maand', ...(r.duursteMaand ? { value: euro(r.duursteMaand.amount), sub: formatMonth(r.duursteMaand.key) } : geenMaand) },
+    { icon: '📉', label: 'Goedkoopste maand', ...(r.goedkoopsteMaand ? { value: euro(r.goedkoopsteMaand.amount), sub: formatMonth(r.goedkoopsteMaand.key) } : geenMaand) },
+    { icon: '🔄', label: 'Meeste transacties', value: `${r.vaakst?.count ?? 0}x`, sub: `${topCat?.icon ?? ''} ${topCat?.label ?? r.vaakst?.key ?? ''}` },
+    { icon: '🏆', label: 'Meeste uitgegeven aan', value: euro(r.meest?.amount ?? 0), sub: `${topSpendCat?.icon ?? ''} ${topSpendCat?.label ?? r.meest?.key ?? ''}` },
+    { icon: '📊', label: 'Totaal ooit uitgegeven', value: euro(r.totaal), sub: `${r.aantal} transacties` },
   ]
 
   return (
@@ -102,7 +51,7 @@ export function RecordsChart() {
             🏆
           </div>
           <div className="text-sm font-bold mt-2" style={{ color: 'var(--color-muted)', opacity: 0.5 }}>
-            {debits.length} transacties geanalyseerd
+            {r.aantal} transacties geanalyseerd
           </div>
         </div>
       </div>

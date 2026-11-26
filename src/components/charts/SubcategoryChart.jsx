@@ -8,18 +8,9 @@ import { euro } from '../../utils/formatters'
 import { useCategories } from '../../hooks/useCategories'
 import { chartColors, tooltipTheme } from '../../utils/theme'
 import { StatCard } from '../ui/StatCard'
+import { subKleuren } from '../../utils/chartMath'
 
 ChartJS.register(ArcElement, Tooltip)
-
-// Generate distinct colors for subcategories based on parent color
-function subColors(baseColor, count) {
-  const colors = []
-  for (let i = 0; i < count; i++) {
-    const opacity = 1 - (i * 0.15)
-    colors.push(baseColor + Math.round(opacity * 255).toString(16).padStart(2, '0'))
-  }
-  return colors
-}
 
 export function SubcategoryChart({ year, month }) {
   // Picker toont actieve categorieen; catMap/colors resolven ook gearchiveerde.
@@ -58,7 +49,8 @@ export function SubcategoryChart({ year, month }) {
   if (noneAmount > 0) subs.push({ key: '_none', label: 'Overig', amount: noneAmount })
 
   const total = subs.reduce((s, c) => s + c.amount, 0)
-  const colors = subColors(color, subs.length)
+  // Geldige kleurenreeks, ook bij acht of meer segmenten (was #FF9F0A-d).
+  const colors = subKleuren(color, subs.length)
 
   const chartData = subs.length > 0 ? {
     labels: subs.map(s => s.label),

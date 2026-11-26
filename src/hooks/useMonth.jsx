@@ -1,19 +1,41 @@
 /* eslint-disable react-refresh/only-export-components -- provider + hook horen hier bij elkaar; kost alleen snelle HMR */
-import { createContext, useContext, useState, useRef, useCallback } from 'react'
+import { createContext, useContext, useState, useRef, useCallback, useEffect } from 'react'
+import { useToday } from './useToday'
 
-const now = new Date()
 const MonthContext = createContext()
 
 export function MonthProvider({ children }) {
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
+  // "Vandaag" ververst bij middernacht en bij terugkeer naar de app; een
+  // module-level `new Date()` bleef staan op de dag waarop de PWA opstartte.
+  const today = useToday()
+  const [year, setYear] = useState(today.year)
+  const [month, setMonth] = useState(today.month)
   const [animDir, setAnimDir] = useState(null)
   const [showPill, setShowPill] = useState(false)
   const animating = useRef(false)
   const yearRef = useRef(year)
   const monthRef = useRef(month)
+  const todayRef = useRef(today)
 
   const syncRefs = (y, m) => { yearRef.current = y; monthRef.current = m }
+
+  // Refs bijhouden voor de callbacks hieronder (die lezen ze buiten de render).
+  useEffect(() => { todayRef.current = today }, [today])
+  useEffect(() => { yearRef.current = year; monthRef.current = month }, [year, month])
+
+  // Maandwisseling terwijl de app openstond: stond je op de (oude) lopende
+  // maand, dan schuif je mee naar de nieuwe. Een andere maand die je bewust
+  // opzocht blijft staan. Afgeleid tijdens het renderen (geen effect), net als
+  // de selectie in TransactionsPage.
+  const huidigeMaand = `${today.year}-${today.month}`
+  const [vorigeHuidige, setVorigeHuidige] = useState({ key: huidigeMaand, year: today.year, month: today.month })
+  if (vorigeHuidige.key !== huidigeMaand) {
+    if (year === vorigeHuidige.year && month === vorigeHuidige.month) {
+      setYear(today.year)
+      setMonth(today.month)
+    }
+    setVorigeHuidige({ key: huidigeMaand, year: today.year, month: today.month })
+  }
 
   const goMonth = useCallback((dir) => {
     if (animating.current) return
@@ -32,24 +54,25 @@ export function MonthProvider({ children }) {
   }, [])
 
   const goToNow = useCallback(() => {
-    const isCurrentMonth = yearRef.current === now.getFullYear() && monthRef.current === now.getMonth() + 1
+    const nu = todayRef.current
+    const isCurrentMonth = yearRef.current === nu.year && monthRef.current === nu.month
     if (isCurrentMonth || animating.current) return
-    const goRight = now.getFullYear() > yearRef.current ||
-      (now.getFullYear() === yearRef.current && now.getMonth() + 1 > monthRef.current)
+    const goRight = nu.year > yearRef.current ||
+      (nu.year === yearRef.current && nu.month > monthRef.current)
     animating.current = true
     setAnimDir(goRight ? 'left' : 'right')
     setShowPill(true)
-    setYear(now.getFullYear())
-    setMonth(now.getMonth() + 1)
-    syncRefs(now.getFullYear(), now.getMonth() + 1)
+    setYear(nu.year)
+    setMonth(nu.month)
+    syncRefs(nu.year, nu.month)
     setTimeout(() => { setAnimDir(null); animating.current = false }, 320)
     setTimeout(() => setShowPill(false), 900)
   }, [])
 
-  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1
+  const isCurrentMonth = year === today.year && month === today.month
 
   return (
-    <MonthContext.Provider value={{ year, month, animDir, showPill, isCurrentMonth, goMonth, goToNow, animating, yearRef, monthRef }}>
+    <MonthContext.Provider value={{ year, month, animDir, showPill, isCurrentMonth, today, goMonth, goToNow, animating, yearRef, monthRef }}>
       {children}
     </MonthContext.Provider>
   )

@@ -2,6 +2,8 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { countsInTotals } from '../utils/claims'
 import { useCategories } from './useCategories'
+import { useToday } from './useToday'
+import { dagStatistiek } from '../utils/chartMath'
 
 export async function setDailyIncludeVoorschot(value) {
   await db.settings.put({ key: 'dailyIncludeVoorschot', value })
@@ -9,6 +11,7 @@ export async function setDailyIncludeVoorschot(value) {
 
 export function useDailySpending(year, month) {
   const { catMap, loading } = useCategories()
+  const today = useToday()
 
   return useLiveQuery(async () => {
     if (!year || !month || loading) return null
@@ -20,9 +23,8 @@ export function useDailySpending(year, month) {
     const includeVoorschot = setting?.value ?? false
 
     const daysInMonth = new Date(year, month, 0).getDate()
-    const now = new Date()
-    const todayDay = (year === now.getFullYear() && month === now.getMonth() + 1)
-      ? now.getDate()
+    const todayDay = (year === today.year && month === today.month)
+      ? today.day
       : daysInMonth
 
     const daily = Array(daysInMonth + 1).fill(0)
@@ -34,11 +36,11 @@ export function useDailySpending(year, month) {
       if (day >= 1 && day <= daysInMonth) daily[day] += tx.amount
     }
 
-    const spentDays = daily.slice(1, todayDay + 1).filter(v => v > 0).length
-    const total = daily.slice(1, todayDay + 1).reduce((s, v) => s + v, 0)
-    const average = spentDays > 0 ? total / todayDay : 0
+    // Gemiddelde per KALENDERdag (ook dagen zonder uitgave): dat is ook wat
+    // de stippellijn in de grafiek toont. Piekdag is null in een lege maand.
+    const { total, average, piekDag, piekBedrag } = dagStatistiek(daily.slice(1), todayDay)
     const totalTransactions = txs.filter(t => t.type === 'debit' && (catMap[t.category]?.type === 'expense' || (includeVoorschot && t.category === 'voorschot'))).length
 
-    return { daily: daily.slice(1), daysInMonth, todayDay, average, total, includeVoorschot, totalTransactions }
-  }, [year, month, catMap, loading])
+    return { daily: daily.slice(1), daysInMonth, todayDay, average, total, piekDag, piekBedrag, includeVoorschot, totalTransactions }
+  }, [year, month, catMap, loading, today.iso])
 }
