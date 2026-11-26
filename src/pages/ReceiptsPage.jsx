@@ -14,6 +14,7 @@ import {
   addReceiptFromFiles,
   addReceiptFromPasteEvent,
   extractReceiptById,
+  onderhoudBonnen,
   receiptErrorMessage,
   useAiConfig,
 } from '../hooks/useReceipts'
@@ -25,7 +26,8 @@ import {
   zoekItems,
   zoekSamenvatting,
 } from '../utils/receipts/insights'
-import { takeShareInbox } from '../utils/receipts/shareInbox'
+import { deleteShareRows, takeShareBatches } from '../utils/receipts/shareInbox'
+import { beeldSleutel, useObjectUrls } from '../components/receipts/useObjectUrls'
 
 const KAN_PLAKKEN = typeof navigator !== 'undefined' && !!navigator.clipboard?.read
 
@@ -59,8 +61,7 @@ function KopTegel({ label, value, sub, tone = 'neutral' }) {
 /* ---------------- één bon als tegel ---------------- */
 
 function Tegel({ bon, onClick }) {
-  const url = useMemo(() => (bon.thumb ? URL.createObjectURL(bon.thumb) : null), [bon.thumb])
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
+  const [url] = useObjectUrls([bon.thumb], beeldSleutel(bon, [bon.thumb], 'thumb'))
   return (
     <button onClick={onClick} className="text-left relative rounded-xl overflow-hidden">
       <div
@@ -133,12 +134,20 @@ export function ReceiptsPage() {
   const [viewerId, setViewerId] = useState(null)
   const [bezig, setBezig] = useState(null)
   const [fout, setFout] = useState(null)
+  const [melding, setMelding] = useState(null)
   const [zoek, setZoek] = useState('')
   const [filter, setFilter] = useState('alle')
   const zoekRef = useRef(null)
 
   const bonnen = useLiveQuery(() => db.receipts.orderBy('id').reverse().toArray(), [], null)
-  const items = useLiveQuery(() => db.receiptItems.toArray(), [], null)
+  // Alle productregels pas laden als er gezocht wordt; afhankelijk van "is er
+  // een zoekterm", niet van de term zelf, zodat typen geen nieuwe query geeft.
+  const zoektMee = zoek.trim() !== ''
+  const items = useLiveQuery(() => (zoektMee ? db.receiptItems.toArray() : []), [zoektMee], null)
+
+  // Bij openen: uitlezingen die bleven hangen (app gesloten tijdens het
+  // uitlezen) terugzetten, en regels van vóór de huidige vorm opnieuw afleiden.
+  useEffect(() => { onderhoudBonnen() }, [])
 
   const nu = new Date()
   const ym = `${nu.getFullYear()}-${pad(nu.getMonth() + 1)}`
@@ -166,25 +175,41 @@ export function ReceiptsPage() {
   const treffers = useMemo(() => (zoek.trim() ? zoekItems(items ?? [], zoek) : []), [items, zoek])
   const trefferStat = useMemo(() => zoekSamenvatting(treffers), [treffers])
 
+  /**
+   * Leest alle nieuwe bonnen na elkaar uit. Eén bon: meteen openen. Meer
+   * bonnen: de eerste die aandacht nodig heeft openen, anders een melding.
+   * Een fout met de sleutel stopt de rij (die geldt voor alle bonnen).
+   */
   async function verwerk(ids) {
-    const id = ids?.[ids.length - 1]
-    if (id == null) { setBezig(null); return }
+    const lijst = (ids ?? []).filter(id => id != null)
+    if (!lijst.length) { setBezig(null); return }
+    let eersteFout = null
+    let aandacht = null
     if (ai?.apiKey) {
-      setBezig('uitlezen')
-      try {
-        await extractReceiptById(id)
-      } catch (err) {
-        setFout(receiptErrorMessage(err))
+      for (let i = 0; i < lijst.length; i++) {
+        setBezig({ soort: 'uitlezen', nr: i + 1, van: lijst.length })
+        try {
+          const bon = await extractReceiptById(lijst[i])
+          if (aandacht == null && bon?.status === 'review') aandacht = lijst[i]
+        } catch (err) {
+          const f = receiptErrorMessage(err)
+          eersteFout ??= f
+          aandacht ??= lijst[i]
+          if (f.needsSettings) break
+        }
       }
     }
+    if (eersteFout) setFout(eersteFout)
     setBezig(null)
-    setViewerId(id)
+    if (lijst.length === 1) setViewerId(lijst[0])
+    else if (aandacht != null) setViewerId(aandacht)
+    else setMelding(`${lijst.length} bonnen toegevoegd${ai?.apiKey ? ' en uitgelezen' : ''}.`)
     if (plakModus || deelModus) setParams({}, { replace: true })
   }
 
   async function plakKnop() {
     setFout(null)
-    setBezig('opslaan')
+    setBezig({ soort: 'opslaan' })
     try {
       await verwerk(await addReceiptFromClipboard())
     } catch (err) {
@@ -204,7 +229,7 @@ export function ReceiptsPage() {
       if (!heeftAfbeelding) return
       e.preventDefault()
       setFout(null)
-      setBezig('opslaan')
+      setBezig({ soort: 'opslaan' })
       try {
         await verwerk(await addReceiptFromPasteEvent(e))
       } catch (err) {
@@ -217,27 +242,36 @@ export function ReceiptsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ai?.apiKey, plakModus, deelModus])
 
-  // Android-deelmenu: de service worker heeft het bestand al opgeslagen en ons
-  // hierheen gestuurd. Eén keer ophalen, daarna is de inbox leeg.
+  // Android-deelmenu: de service worker heeft de bestanden al opgeslagen en ons
+  // hierheen gestuurd. Per deelactie één bon (of een bon per PDF); een
+  // inbox-rij gaat pas weg als er een bon van gemaakt is, zodat een fout bij
+  // de ene actie de andere niet meesleept.
   const deelGedaan = useRef(false)
   useEffect(() => {
     if (!deelModus || deelGedaan.current) return
     deelGedaan.current = true
     ;(async () => {
-      setBezig('opslaan')
-      try {
-        const bestanden = await takeShareInbox()
-        if (!bestanden.length) {
-          setBezig(null)
-          setFout({ message: 'De gedeelde bon is niet aangekomen. Probeer het opnieuw, of kies hieronder “Bon toevoegen”.', needsSettings: false })
-          setParams({}, { replace: true })
-          return
-        }
-        await verwerk(await addReceiptFromFiles(bestanden, 'share'))
-      } catch (err) {
-        setFout(receiptErrorMessage(err))
+      setBezig({ soort: 'opslaan' })
+      const groepen = await takeShareBatches()
+      if (!groepen.length) {
         setBezig(null)
+        setFout({ message: 'De gedeelde bon is niet aangekomen. Probeer het opnieuw, of kies hieronder “Bon toevoegen”.', needsSettings: false })
+        setParams({}, { replace: true })
+        return
       }
+      const ids = []
+      let opslagFout = null
+      for (const groep of groepen) {
+        try {
+          ids.push(...await addReceiptFromFiles(groep.files, 'share'))
+          await deleteShareRows(groep.ids)
+        } catch (err) {
+          opslagFout ??= receiptErrorMessage(err)
+        }
+      }
+      if (opslagFout) setFout(opslagFout)
+      await verwerk(ids)
+      if (!ids.length) setParams({}, { replace: true })
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deelModus])
@@ -269,8 +303,20 @@ export function ReceiptsPage() {
 
         {bezig && (
           <div className="rounded-xl px-3 py-2.5 text-sm" style={{ background: 'var(--color-surface-2)' }}>
-            {bezig === 'uitlezen' ? '🤖 Bon uitlezen…' : '💾 Bon opslaan…'}
+            {bezig.soort === 'uitlezen'
+              ? `🤖 Bon uitlezen…${bezig.van > 1 ? ` (${bezig.nr} van ${bezig.van})` : ''}`
+              : '💾 Bon opslaan…'}
           </div>
+        )}
+
+        {melding && !bezig && (
+          <button
+            onClick={() => setMelding(null)}
+            className="w-full rounded-xl px-3 py-2.5 text-xs text-left"
+            style={{ background: 'var(--color-surface-2)' }}
+          >
+            {melding} Je vindt ze hieronder. <span className="text-muted">✕</span>
+          </button>
         )}
 
         {plakModus && (
@@ -417,7 +463,15 @@ export function ReceiptsPage() {
       <ReceiptCapture
         open={captureOpen}
         onClose={() => setCaptureOpen(false)}
-        onDone={id => { setCaptureOpen(false); setViewerId(id) }}
+        onDone={(id, info) => {
+          setCaptureOpen(false)
+          // Meerdere bonnen zonder problemen: een melding; anders de bon die aandacht vraagt.
+          if ((info?.ids?.length ?? 1) > 1 && info?.aandacht == null) {
+            setMelding(`${info.ids.length} bonnen toegevoegd${info.extracted ? ' en uitgelezen' : ''}.`)
+          } else {
+            setViewerId(info?.aandacht ?? id)
+          }
+        }}
       />
 
       {viewerId != null && <ReceiptViewer receiptId={viewerId} onClose={() => setViewerId(null)} />}
