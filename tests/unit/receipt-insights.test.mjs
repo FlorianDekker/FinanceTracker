@@ -5,6 +5,10 @@ import assert from 'node:assert/strict'
 
 const SRC = new URL('../../src', import.meta.url).href
 const ins = await import(`${SRC}/utils/receipts/insights.js`)
+const extract = await import(`${SRC}/utils/receipts/extract.js`)
+const { receiptItemRows, verdeelLosseKorting } = await import(`${SRC}/utils/receipts/items.js`)
+const { matchDiscounts } = await import(`${SRC}/utils/receipts/discounts.js`)
+const rond = n => Math.round(n * 100) / 100
 
 let n = 0
 const ok = msg => { n++; console.log('  ok ' + msg) }
@@ -123,6 +127,51 @@ const item = (o = {}) => ({
   assert.equal(totalen.rijen.find(r => r.group === 'zuivel_eieren').totaal, 1.29)
   assert.equal(totalen.korting, 1.7)
   ok('groepTotalen rekent met netPrice, kortingTotaal blijft ongewijzigd')
+}
+
+/* ---------------- kortingen: onafhankelijk van de vorm van het modelantwoord ---------------- */
+{
+  // Bon van 5,60: koffie 3,00 met 0,90 gekoppelde korting, kaas 4,00, en een
+  // losse korting van 0,50. Het model kan de kortingen in `discounts` zetten
+  // of als negatieve regels in `items`; de inzichten moeten hetzelfde zijn.
+  const vormen = {
+    discounts: {
+      total: 5.6,
+      items: [{ name: 'KOFFIE', price: 3, group: 'dranken' }, { name: 'KAAS', price: 4, group: 'zuivel_eieren' }],
+      discounts: [{ name: 'BONUS KOFFIE', amount: 0.9 }, { name: 'PERSOONLIJKE BONUS', amount: 0.5 }],
+    },
+    negatieveRegels: {
+      total: 5.6,
+      items: [
+        { name: 'KOFFIE', price: 3, group: 'dranken' }, { name: 'KAAS', price: 4, group: 'zuivel_eieren' },
+        { name: 'BONUS KOFFIE', price: -0.9 }, { name: 'PERSOONLIJKE BONUS', price: -0.5 },
+      ],
+    },
+  }
+  for (const [vorm, ruw] of Object.entries(vormen)) {
+    const bon = extract.normalizeReceipt(ruw)
+    const metKoppeling = { ...bon, id: 7, date: '2026-09-05', discounts: matchDiscounts(bon.items, bon.discounts) }
+    assert.equal(metKoppeling.discounts.find(d => d.name === 'BONUS KOFFIE').itemIndex, 0, `${vorm}: korting hangt aan de koffie`)
+    const rijen = receiptItemRows(metKoppeling)
+
+    const uit = ins.groepenPerMaand(rijen, { maanden: ['2026-09'] })
+    assert.equal(uit.totaal, 5.6, `${vorm}: groepen tellen op tot het bontotaal`)
+    assert.equal(uit.korting, 1.4, `${vorm}: korting = gekoppeld + los`)
+    assert.equal(rond(Object.values(uit.perMaand[0].perGroep).reduce((s, v) => s + v, 0)), 5.6)
+    assert.ok(uit.perMaand[0].perGroep.dranken < 2.1, `${vorm}: gekoppelde korting drukt de koffie`)
+
+    const donut = ins.groepTotalen(rijen)
+    assert.equal(donut.totaal, 5.6, `${vorm}: donut telt op tot het bontotaal`)
+    assert.equal(donut.korting, 1.4)
+    assert.equal(rijen.filter(r => r.isDiscount).length, 2, `${vorm}: precies twee kortingsrijen`)
+  }
+  ok('gekoppelde en losse kortingen tellen mee, en de groepen tellen op tot het bontotaal — in beide vormen')
+
+  assert.deepEqual(verdeelLosseKorting([2.1, 4], 0.5), [0.17, 0.33])
+  assert.deepEqual(verdeelLosseKorting([1, 1, 1], 1), [0.34, 0.33, 0.33])
+  assert.deepEqual(verdeelLosseKorting([0.2], 1), [0.2], 'nooit meer dan de regel zelf')
+  assert.deepEqual(verdeelLosseKorting([0, 0], 1), [0, 0])
+  ok('verdeelLosseKorting verdeelt in centen, exact en zonder een regel onder 0')
 }
 
 /* ---------------- groep-totalen voor de donut ---------------- */
