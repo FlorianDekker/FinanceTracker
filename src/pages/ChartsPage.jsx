@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, Suspense } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { PageWrapper } from '../components/layout/PageWrapper'
 import { CHART_MAP, mergeChartConfig } from '../components/charts/registry'
@@ -7,6 +7,7 @@ import { useMonth } from '../hooks/useMonth'
 import { useMonthSwipe } from '../hooks/useMonthSwipe'
 import { recordChartView, VIEW_DELAY_MS } from '../utils/chartStats'
 import { db } from '../db/db'
+import { ErrorBoundary } from '../components/ui/ErrorBoundary'
 
 export function ChartsPage() {
   const { year, month, isCurrentMonth, goMonth, goToNow } = useMonth()
@@ -141,9 +142,17 @@ export function ChartsPage() {
           {visibleCharts.map((chart, i) => {
             if (i !== active) return null
             const { Component } = chart
-            if (chart.usesMonth) return <Component key={chart.id} year={year} month={month} />
-            if (chart.id === 'jaar' || chart.id === 'trends') return <Component key={chart.id} year={year} />
-            return <Component key={chart.id} />
+            const props = chart.usesMonth ? { year, month }
+              : (chart.id === 'jaar' || chart.id === 'trends') ? { year }
+              : {}
+            // Een fout in één grafiek laat de tabs en de andere grafieken staan.
+            return (
+              <ErrorBoundary key={chart.id} label="deze grafiek" compact resetKey={chart.id}>
+                <Suspense fallback={<div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>}>
+                  <Component {...props} />
+                </Suspense>
+              </ErrorBoundary>
+            )
           })}
         </div>
       </PageWrapper>

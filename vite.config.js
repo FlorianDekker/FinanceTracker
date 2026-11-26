@@ -55,6 +55,9 @@ export default defineConfig({
         },
       },
       workbox: {
+        // Alle chunks, ook die van de lazy pagina's, grafieken en xlsx: de app
+        // moet offline elk scherm kunnen openen, niet alleen het dashboard.
+        // (Grootste chunk ~490 kB, ruim onder de standaardgrens van 2 MiB.)
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
         // De pdf.js-worker is een .mjs van ~1,2 MB. Hij valt al buiten de
         // globPatterns hierboven, maar dit maakt het expliciet: hem precachen
