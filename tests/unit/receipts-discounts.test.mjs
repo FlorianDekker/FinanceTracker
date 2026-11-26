@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 
 const SRC = new URL('../../src', import.meta.url).href
-const { matchDiscounts, netItems } = await import(`${SRC}/utils/receipts/discounts.js`)
+const { heeftOnderscheidendeNaam, matchDiscounts, netItems } = await import(`${SRC}/utils/receipts/discounts.js`)
 
 let n = 0
 const ok = msg => { n++; console.log('  ok ' + msg) }
@@ -72,6 +72,40 @@ const item = (o = {}) => ({ name: 'Product', nameKey: 'product', qty: 1, unitPri
   const explicietLos = matchDiscounts(items, [{ name: 'BONUS FUSILLI', amount: 1 }], { learned: { 'bonus fusilli': null } })
   assert.equal(explicietLos[0].itemIndex, null, 'expliciet geleerd als los blijft los, ook al zou de heuristiek iets vinden')
   ok('expliciet geleerd "los" (null) overschrijft de heuristiek')
+}
+
+/* ---------------- matchDiscounts: geleerde koppeling begrensd ---------------- */
+{
+  const items = [
+    item({ name: 'AH KOFFIE', nameKey: 'ah koffie', price: 4 }),
+    item({ name: 'BROOD', nameKey: 'brood', price: 2 }),
+    item({ name: 'MELK', nameKey: 'melk', price: 1 }),
+  ]
+  // Een eerder (vóór deze fix) geleerde koppeling op de kale naam "BONUS".
+  const uit = matchDiscounts(items, [
+    { name: 'BONUS', amount: 0.5 }, { name: 'BONUS', amount: 0.3 }, { name: 'BONUS', amount: 0.2 },
+  ], { learned: { bonus: 'ah koffie' } })
+  assert.deepEqual(uit.map(d => d.itemIndex), [null, null, null], 'een generieke naam koppelt nooit via het geleerde')
+  ok('een geleerde koppeling op een kale "BONUS" wordt genegeerd')
+
+  assert.equal(heeftOnderscheidendeNaam('BONUS'), false)
+  assert.equal(heeftOnderscheidendeNaam('25% KORTING'), false)
+  assert.equal(heeftOnderscheidendeNaam('2E HALVE PRIJS'), false)
+  assert.equal(heeftOnderscheidendeNaam('BONUS AH KOFFIE'), true)
+  ok('heeftOnderscheidendeNaam herkent namen zonder productwoorden')
+
+  const vol = matchDiscounts([item({ name: 'AH KOFFIE', nameKey: 'ah koffie', price: 4 })], [
+    { name: 'BONUS AH KOFFIE', amount: 2 }, { name: 'BONUS AH KOFFIE', amount: 2 }, { name: 'BONUS AH KOFFIE', amount: 2 },
+  ], { learned: { 'bonus ah koffie': 'ah koffie' } })
+  assert.deepEqual(vol.map(d => d.itemIndex), [0, 0, null], 'niet meer korting op één regel dan de prijs (4,00)')
+  ok('geleerd koppelt nooit meer kortingen aan één regel dan de prijs toelaat')
+
+  const tweeRegels = matchDiscounts([
+    item({ name: 'AH KOFFIE', nameKey: 'ah koffie', price: 4 }),
+    item({ name: 'AH KOFFIE', nameKey: 'ah koffie', price: 4 }),
+  ], [{ name: 'BONUS AH KOFFIE', amount: 3 }, { name: 'BONUS AH KOFFIE', amount: 3 }], { learned: { 'bonus ah koffie': 'ah koffie' } })
+  assert.deepEqual(tweeRegels.map(d => d.itemIndex), [0, 1], 'staat het product twee keer op de bon, dan gaat de tweede korting naar de tweede regel')
+  ok('geleerde koppeling kiest de eerste regel met dezelfde naam waar de korting nog in past')
 }
 
 /* ---------------- matchDiscounts: gelijkspel en meerdere kortingen ---------------- */

@@ -239,26 +239,43 @@ export async function extractPdfItems(arrayBuffer, opties = {}) {
  * Alleen in de browser: er is een canvas nodig.
  */
 export async function renderPdfPage(arrayBuffer, { page = 1, maxSide = 1600, quality = 0.8, type = 'image/jpeg' } = {}) {
+  const [blob] = await renderPdfPages(arrayBuffer, { first: page, maxPages: 1, maxSide, quality, type })
+  return blob
+}
+
+/**
+ * Rendert de eerste `maxPages` pagina's van een PDF (in één keer geladen) naar
+ * JPEG-Blobs. Voor scan-PDF's van meer dan één pagina: het model moet de hele
+ * bon zien, niet alleen het begin.
+ */
+export async function renderPdfPages(arrayBuffer, { first = 1, maxPages = 4, maxSide = 1600, quality = 0.8, type = 'image/jpeg' } = {}) {
   if (isNodeRuntime() || typeof document === 'undefined') {
     throw new Error('renderPdfPage werkt alleen in de browser (canvas vereist)')
   }
   const pdfjs = await loadPdfjs()
   const doc = await pdfjs.getDocument({ data: toUint8(arrayBuffer), isEvalSupported: false, disableFontFace: false }).promise
   try {
-    const pg = await doc.getPage(Math.min(page, doc.numPages))
-    const basis = pg.getViewport({ scale: 1 })
-    const schaal = Math.min(maxSide / Math.max(basis.width, basis.height), 4)
-    const viewport = pg.getViewport({ scale: schaal > 0 ? schaal : 1 })
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.round(viewport.width)
-    canvas.height = Math.round(viewport.height)
-    const ctx = canvas.getContext('2d')
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
-    await pg.render({ canvasContext: ctx, viewport, background: '#ffffff' }).promise
-    return await new Promise((resolve, reject) => {
-      canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Renderen van de PDF-pagina is mislukt'))), type, quality)
-    })
+    const start = Math.max(1, Math.min(first, doc.numPages))
+    const eind = Math.min(doc.numPages, start + Math.max(1, maxPages) - 1)
+    const blobs = []
+    for (let p = start; p <= eind; p++) {
+      const pg = await doc.getPage(p)
+      const basis = pg.getViewport({ scale: 1 })
+      const schaal = Math.min(maxSide / Math.max(basis.width, basis.height), 4)
+      const viewport = pg.getViewport({ scale: schaal > 0 ? schaal : 1 })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(viewport.width)
+      canvas.height = Math.round(viewport.height)
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      await pg.render({ canvasContext: ctx, viewport, background: '#ffffff' }).promise
+      blobs.push(await new Promise((resolve, reject) => {
+        canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Renderen van de PDF-pagina is mislukt'))), type, quality)
+      }))
+      pg.cleanup?.()
+    }
+    return blobs
   } finally {
     await doc.destroy?.()
   }

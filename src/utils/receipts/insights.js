@@ -16,6 +16,14 @@
 //   (bruto min gekoppelde korting) in plaats van `price`. Bonnen zonder
 //   `netPrice` (nog niet doorgerekend, of ouder dan deze koppelfunctie)
 //   vallen terug op `price` — zie `netBedrag`.
+// - Een losse korting (zonder product) wordt bij het platslaan naar rato over
+//   de productregels van die bon verdeeld (`looseDiscount`, zie items.js) en
+//   gaat in de groepstotalen ook van het bedrag af. Zo tellen de groepen van
+//   een kloppende bon op tot het bontotaal. `netPrice` zelf (prijshistorie,
+//   viewer) blijft alleen de gekoppelde korting bevatten.
+// - Kortingen komen als eigen rijen (`isDiscount`) in `receiptItems`, één per
+//   `receipt.discounts[]`, ongeacht of het model ze als korting of als
+//   negatieve regel aanleverde.
 // - Regels zonder datum (bon nog niet uitgelezen) vallen overal buiten de
 //   maandindeling; ze zouden anders in een willekeurige maand landen.
 
@@ -94,6 +102,15 @@ export function eenheidsprijs(item) {
 
 const isKorting = item => item?.isDiscount === true || Number(item?.price) < 0
 
+/**
+ * Wat een productregel bijdraagt aan zijn groep: na gekoppelde korting én na
+ * zijn aandeel in de losse kortingen van de bon. Nooit onder 0.
+ */
+export function groepBedrag(item) {
+  const los = Number(item?.looseDiscount)
+  return Math.max(0, netBedrag(item) - (Number.isFinite(los) ? Math.abs(los) : 0))
+}
+
 /* ------------------------------------------------------------------ *
  * Boodschappen-verdeling: groepen per maand                            *
  * ------------------------------------------------------------------ */
@@ -124,7 +141,7 @@ export function groepenPerMaand(items, { maanden } = {}) {
       rij.korting += regelBedrag(item)
       continue
     }
-    const bedrag = netBedrag(item)
+    const bedrag = groepBedrag(item)
     const groep = normalizeGroup(item?.group)
     rij.perGroep[groep] = (rij.perGroep[groep] ?? 0) + bedrag
     rij.totaal += bedrag
@@ -156,7 +173,7 @@ export function groepTotalen(items) {
   let korting = 0
   for (const item of items ?? []) {
     if (isKorting(item)) { korting += regelBedrag(item); continue }
-    const bedrag = netBedrag(item)
+    const bedrag = groepBedrag(item)
     const key = normalizeGroup(item?.group)
     const huidig = perGroep.get(key) ?? { group: key, totaal: 0, aantal: 0 }
     huidig.totaal += bedrag

@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { euro } from '../../utils/formatters'
 import { useReceiptForTransaction } from '../../hooks/useReceipts'
 import { ReceiptCapture } from './ReceiptCapture'
 import { ReceiptViewer } from './ReceiptViewer'
+import { beeldSleutel, useObjectUrls } from './useObjectUrls'
 
-function Thumb({ blob }) {
-  const url = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob])
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
+function Thumb({ bon }) {
+  const [url] = useObjectUrls([bon.thumb], beeldSleutel(bon, [bon.thumb], 'thumb'))
   if (!url) return <span className="text-xl w-10 text-center">🧾</span>
   return <img src={url} alt="Bon" className="w-10 h-10 rounded-lg object-cover shrink-0" />
 }
@@ -36,7 +36,7 @@ export function ReceiptRow({ transaction }) {
           className="w-full flex items-center gap-3 rounded-lg px-3 py-2 text-left"
           style={{ background: 'var(--color-surface-2)', minHeight: 44 }}
         >
-          <Thumb blob={bon.thumb} />
+          <Thumb bon={bon} />
           <span className="flex-1 min-w-0 text-sm">
             🧾 Bon · {bon.items?.length ?? 0} {(bon.items?.length ?? 0) === 1 ? 'regel' : 'regels'}
             <span className="block text-[11px] text-muted truncate">
@@ -70,7 +70,10 @@ export function ReceiptRow({ transaction }) {
         onDone={id => { setCaptureOpen(false); setViewerId(id) }}
       />
 
-      {viewerId != null && <ReceiptViewer receiptId={viewerId} onClose={() => setViewerId(null)} />}
+      {/* We zitten al in het formulier van deze transactie: "naar de transactie" = de viewer sluiten. */}
+      {viewerId != null && (
+        <ReceiptViewer receiptId={viewerId} onClose={() => setViewerId(null)} onOpenTransaction={() => setViewerId(null)} />
+      )}
     </>
   )
 }
