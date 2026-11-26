@@ -47,21 +47,39 @@ export function tokenizeRemi(remi) {
 
 // ─── Recording ───────────────────────────────────────────────────
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * Velden die elk event krijgt. `tokens` (de woorden van de naam) maken
+ * "vergelijkbare winkel" mogelijk; `txDate` is de transactiedatum, zodat
+ * terugkerende betalingen op hun eigen maand tellen en niet op het moment
+ * van vastleggen (drie maanden historie in één import).
+ * Oudere events hebben deze velden niet; de lezers vallen dan terug.
+ */
+function baseEvent(name, date) {
+  const { merchantKey, baseKey, tokens } = normalizeMerchant(name)
+  if (!merchantKey) return null
+  const txDate = ISO_DATE.test(String(date ?? '')) ? date : null
+  const ev = { merchantKey, baseKey, tokens }
+  if (txDate) ev.txDate = txDate
+  ev.dayOfMonth = txDate ? Number(txDate.slice(8, 10)) : new Date().getDate()
+  return ev
+}
+
 /**
  * Record a single categorization event.
  * correction: { was: true, from: 'previousCategory' } or null
+ * options.date: transactiedatum ('YYYY-MM-DD'), als die bekend is.
  */
-export function recordEvent(merchantName, category, subcategory, amount, type, remi, correction) {
-  const { merchantKey, baseKey } = normalizeMerchant(merchantName)
-  if (!merchantKey) return
+export function recordEvent(merchantName, category, subcategory, amount, type, remi, correction, options = {}) {
+  const base = baseEvent(merchantName, options?.date)
+  if (!base) return
 
   return db.merchantHistory.add({
-    merchantKey,
-    baseKey,
+    ...base,
     category,
     subcategory: subcategory || '',
     amount: amount ?? 0,
-    dayOfMonth: new Date().getDate(),
     type: type || 'debit',
     remiTokens: tokenizeRemi(remi),
     wasCorrection: correction?.was ?? false,
@@ -80,17 +98,15 @@ export async function bulkRecordEvents(transactions) {
   for (const tx of transactions) {
     const name = tx.merchant || tx.note
     if (!name) continue
-    const { merchantKey, baseKey } = normalizeMerchant(name)
-    if (!merchantKey) continue
+    const base = baseEvent(name, tx.date)
+    if (!base) continue
 
     const wasCorrection = !!tx._originalCategory && tx._originalCategory !== tx.category
     events.push({
-      merchantKey,
-      baseKey,
+      ...base,
       category: tx.category,
       subcategory: tx.subcategory || '',
       amount: tx.amount ?? 0,
-      dayOfMonth: parseInt(String(tx.date ?? '').slice(8, 10), 10) || new Date().getDate(),
       type: tx.type || 'debit',
       remiTokens: tokenizeRemi(tx.remi),
       wasCorrection,
@@ -153,10 +169,12 @@ function detectRecurring(events, amount, isActiveKey = ALWAYS_ACTIVE) {
     })
     if (amountMatch.length < 2) continue
 
-    // Check if events span multiple months
+    // Check if events span multiple months. De transactiedatum telt; alleen
+    // oude events zonder txDate vallen terug op het moment van vastleggen.
     const months = new Set(amountMatch.map(ev => {
+      if (ev.txDate) return ev.txDate.slice(0, 7)
       const d = new Date(ev.timestamp)
-      return `${d.getFullYear()}-${d.getMonth()}`
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
     }))
     if (months.size < 2) continue
 
@@ -281,48 +299,77 @@ function jaccard(a, b) {
   return union === 0 ? 0 : intersection / union
 }
 
-async function similarMerchantFallback(tokens, amount, type, remi, isActiveKey = ALWAYS_ACTIVE) {
-  // Get all distinct baseKeys with their tokens
-  // For performance: sample recent events only (last 2000)
-  const recentEvents = await db.merchantHistory
-    .orderBy('timestamp')
-    .reverse()
-    .limit(2000)
-    .toArray()
+const HISTORY_SAMPLE = 2000
 
-  if (recentEvents.length === 0) return null
+/** De meest recente events (nieuwste eerst), voor de vergelijkbare-winkel-stap. */
+export function loadRecentHistory(limit = HISTORY_SAMPLE) {
+  return db.merchantHistory.orderBy('timestamp').reverse().limit(limit).toArray()
+}
 
-  // Group by baseKey, compute tokens for each
-  const baseKeyMap = new Map() // baseKey → { tokens, events }
-  for (const ev of recentEvents) {
-    if (!baseKeyMap.has(ev.baseKey)) {
-      // Reconstruct tokens from baseKey via a simple split isn't possible,
-      // so we store events and use the merchantKey to approximate
-      baseKeyMap.set(ev.baseKey, { events: [] })
-    }
-    baseKeyMap.get(ev.baseKey).events.push(ev)
+// Tijdens een import categoriseren we honderden rijen; zonder deze snapshot
+// zou elke onbekende rij opnieuw 2.000 history-rijen laden.
+let historySnapshot = null
+
+/**
+ * Laadt de recente historie één keer en laat alle voorspellingen binnen `fn`
+ * die ene lijst gebruiken. Na afloop (ook bij een fout) weer los.
+ */
+export async function withRecentHistory(fn) {
+  const vorige = historySnapshot
+  historySnapshot = await loadRecentHistory()
+  try {
+    return await fn()
+  } finally {
+    historySnapshot = vorige
   }
+}
 
-  // For each known baseKey, compute similarity
-  let bestMatch = null
-  let bestSim = 0
+const nonNumeric = tokens => tokens.filter(t => !/^\d+$/.test(t))
 
+/**
+ * Woorden van een bekende winkel. Nieuwe events bewaren `tokens`; oude events
+ * hebben alleen de aaneengeschreven `baseKey` ('albertheijn'). Daarvoor een
+ * benadering: woorden uit de zoekvraag (minstens 3 tekens) die letterlijk in
+ * de sleutel staan tellen als gedeeld woord, wat overblijft (zonder cijfers)
+ * als eigen woorden. 'Albert Heijn Utrecht' tegen 'albertheijn' geeft zo
+ * [albert, heijn].
+ */
+export function knownTokens(ev, queryTokens) {
+  if (Array.isArray(ev.tokens) && ev.tokens.length) return nonNumeric(ev.tokens)
+  let rest = String(ev.baseKey || ev.merchantKey || '')
+  const gedeeld = []
+  for (const tok of [...queryTokens].sort((a, b) => b.length - a.length)) {
+    if (tok.length < 3 || !rest.includes(tok)) continue
+    gedeeld.push(tok)
+    rest = rest.replace(tok, ' ')
+  }
+  const over = rest.split(' ').map(x => x.replace(/\d+/g, '')).filter(x => x.length >= 2)
+  return [...gedeeld, ...over]
+}
+
+async function similarMerchantFallback(tokens, amount, type, remi, isActiveKey = ALWAYS_ACTIVE) {
   // Filter tokens to non-numeric for comparison
-  const queryTokens = tokens.filter(t => !/^\d+$/.test(t))
+  const queryTokens = nonNumeric(tokens)
   if (queryTokens.length === 0) return null
 
-  for (const data of baseKeyMap.values()) {
-    // Reconstruct base tokens from baseKey characters isn't great,
-    // so use the merchant name from the most recent event
-    const latestEvent = data.events[0]
-    const { tokens: knownTokens } = normalizeMerchant(
-      // baseKey is already normalized, but we need original tokens
-      // Use merchantKey and try to find meaningful segments
-      latestEvent.merchantKey
-    )
-    const knownNonNumeric = knownTokens.filter(t => !/^\d+$/.test(t))
+  // For performance: sample recent events only (nieuwste eerst)
+  const recentEvents = historySnapshot ?? await loadRecentHistory()
+  if (recentEvents.length === 0) return null
 
-    const sim = jaccard(queryTokens, knownNonNumeric)
+  // Group by baseKey; de woorden komen van het nieuwste event dat ze heeft.
+  const baseKeyMap = new Map() // baseKey -> { events, tokenEvent }
+  for (const ev of recentEvents) {
+    if (!baseKeyMap.has(ev.baseKey)) baseKeyMap.set(ev.baseKey, { events: [], tokenEvent: null })
+    const data = baseKeyMap.get(ev.baseKey)
+    data.events.push(ev)
+    if (!data.tokenEvent && Array.isArray(ev.tokens) && ev.tokens.length) data.tokenEvent = ev
+  }
+
+  let bestMatch = null
+  let bestSim = 0
+  for (const data of baseKeyMap.values()) {
+    const known = knownTokens(data.tokenEvent ?? data.events[0], queryTokens)
+    const sim = jaccard(queryTokens, known)
     if (sim > bestSim && sim >= 0.5) {
       bestSim = sim
       bestMatch = data
@@ -356,17 +403,15 @@ export async function bootstrapFromHistory() {
     const name = tx.note
     if (!name || !tx.category) continue
 
-    const { merchantKey, baseKey } = normalizeMerchant(name)
-    if (!merchantKey) continue
+    const base = baseEvent(name, tx.date)
+    if (!base) continue
 
-    const day = parseInt(String(tx.date ?? '').slice(8, 10), 10) || 1
     events.push({
-      merchantKey,
-      baseKey,
+      ...base,
+      dayOfMonth: base.txDate ? base.dayOfMonth : 1,
       category: tx.category,
       subcategory: tx.subcategory || '',
       amount: tx.amount ?? 0,
-      dayOfMonth: day,
       type: tx.type || 'debit',
       remiTokens: [],
       wasCorrection: false,

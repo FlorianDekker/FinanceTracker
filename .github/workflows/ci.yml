@@ -1,0 +1,22 @@
+# Lint, unit-tests en build op elke push en pull request.
+# De e2e-tests (Playwright) draaien hier bewust niet: die horen bij de lokale controle.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # .npmrc zet legacy-peer-deps aan (vite-plugin-pwa kent Vite 8 nog niet)
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
