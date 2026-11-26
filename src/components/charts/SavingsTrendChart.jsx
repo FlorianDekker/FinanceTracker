@@ -13,6 +13,7 @@ import { monthRate, periodSavings, pct, rollingRates } from '../../utils/savings
 import { euro } from '../../utils/formatters'
 import { tooltipTheme, tickTheme, gridTheme } from '../../utils/theme'
 import { MONTHS } from '../../constants/categories'
+import { useToday } from '../../hooks/useToday'
 
 ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip)
 
@@ -22,18 +23,22 @@ const ROLLING = 12   // lengte van het voortschrijdend gemiddelde
 /**
  * Spaarpercentage door de tijd: per maand (punten) en het gewogen gemiddelde
  * over de laatste twaalf maanden (stippellijn). Maanden zonder inkomen
- * krijgen geen punt — een 0% zou daar liegen.
+ * krijgen geen eigen punt (een percentage van niets bestaat niet), maar hun
+ * uitgaven tellen wel mee in de gemiddelden — behalve de lopende maand
+ * zolang het salaris er nog niet is (zie utils/savings.js).
  */
 export function SavingsTrendChart() {
   const data = useCashflowData({ window: VENSTER })
+  const today = useToday()
+  const opts = { lopend: today.iso.slice(0, 7) }
   if (!data.length) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
   const perMaand = data.map(d => pct(monthRate(d)))
-  const rolling = rollingRates(data, ROLLING).map(pct)
+  const rolling = rollingRates(data, ROLLING, opts).map(pct)
   const labels = data.map(d => (d.month === 1 ? `${MONTHS[0]} '${String(d.year).slice(2)}` : MONTHS[d.month - 1]))
 
-  const laatste12 = periodSavings(data.slice(-ROLLING))
-  const heleVenster = periodSavings(data)
+  const laatste12 = periodSavings(data.slice(-ROLLING), opts)
+  const heleVenster = periodSavings(data, opts)
   const metInkomen = data.filter(d => monthRate(d) != null)
   const beste = metInkomen.reduce((b, d) => (b == null || monthRate(d) > monthRate(b) ? d : b), null)
 
@@ -99,7 +104,7 @@ export function SavingsTrendChart() {
     <div>
       <div className="grid grid-cols-3 gap-2 mb-4">
         <Kengetal label={`Laatste ${ROLLING} mnd`} value={pct(laatste12.rate)} sub={`${euro(laatste12.saved)} gespaard`} />
-        <Kengetal label={`${VENSTER} maanden`} value={pct(heleVenster.rate)} sub={`${heleVenster.months} mnd met inkomen`} />
+        <Kengetal label={`${VENSTER} maanden`} value={pct(heleVenster.rate)} sub={`${heleVenster.monthsWithIncome} mnd met inkomen`} />
         <Kengetal
           label="Beste maand"
           value={beste ? pct(monthRate(beste)) : null}
@@ -118,7 +123,7 @@ export function SavingsTrendChart() {
           </span>
         </div>
         <p className="text-[11px] text-center mt-2" style={{ color: 'var(--color-muted)' }}>
-          Spaarpercentage = (inkomen − uitgaven) ÷ inkomen. Maanden zonder inkomen krijgen geen punt.
+          Spaarpercentage = (inkomen − uitgaven) ÷ inkomen. Maanden zonder inkomen krijgen geen punt, maar tellen wel mee in de gemiddelden.
         </p>
       </div>
     </div>

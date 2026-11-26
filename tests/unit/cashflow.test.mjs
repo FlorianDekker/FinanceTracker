@@ -138,5 +138,29 @@ t('type Overboeking (bijv. Investeren) telt niet als uitgave en drukt het spaarp
   assert.equal(m.saved, 2600)
 })
 
+t('Investeren met seed-type expense telt in de spaarberekening als gespaard', () => {
+  const catMap = { salaris: { type: 'income' }, boodschappen: { type: 'expense' }, investeren: { type: 'expense' } }
+  const txs = [
+    { date: '2026-03-01', amount: 3000, type: 'credit', category: 'salaris' },
+    { date: '2026-03-05', amount: 400, type: 'debit', category: 'boodschappen' },
+    { date: '2026-03-06', amount: 500, type: 'debit', category: 'investeren' },
+    { date: '2026-03-20', amount: 50, type: 'credit', category: 'investeren' },   // deel verkocht
+  ]
+  const [m] = C.cashflowPerMonth(txs, catMap, null, [{ year: 2026, month: 3 }])
+  assert.equal(m.expenses, 400, 'beleggen is geen uitgave')
+  assert.equal(m.invested, 450, 'netto belegd: 500 - 50')
+  assert.equal(m.saved, 2600, 'en telt dus als gespaard')
+})
+
+t('eigen overboekingscategorie (type transfer, bijv. Sparen) telt nergens mee', () => {
+  const catMap = { salaris: { type: 'income' }, sparen: { type: 'transfer' }, boodschappen: { type: 'expense' } }
+  const [m] = C.cashflowPerMonth([
+    { date: '2026-03-01', amount: 3000, type: 'credit', category: 'salaris' },
+    { date: '2026-03-02', amount: 1000, type: 'debit', category: 'sparen' },
+  ], catMap, 'bankoverschrijving', [{ year: 2026, month: 3 }])
+  assert.equal(m.expenses, 0)
+  assert.equal(m.saved, 3000)
+})
+
 console.log(`\n${pass} ok, ${fail} fout`)
 process.exit(fail ? 1 : 0)
