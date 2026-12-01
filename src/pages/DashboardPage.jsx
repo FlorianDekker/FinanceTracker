@@ -234,7 +234,7 @@ export function DashboardPage() {
         onClose={() => setCaptureOpen(false)}
         onDone={id => { setCaptureOpen(false); setViewerId(id) }}
       />
-      {viewerId != null && <ReceiptViewer receiptId={viewerId} onClose={() => setViewerId(null)} />}
+      {viewerId != null && <ReceiptViewer key={viewerId} receiptId={viewerId} onClose={() => setViewerId(null)} />}
     </PageWrapper>
   )
 }

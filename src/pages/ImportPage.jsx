@@ -251,6 +251,7 @@ export function ImportPage() {
       // batch hier meteen af. Wijkt het af, dan blijft hij openstaan en maak je
       // hem op het declaratiescherm af (daar kies je welke zijn afgekeurd).
       let openstaand = 0
+      let mislukt = 0
       for (let i = 0; i < txs.length; i++) {
         const tx = txs[i]
         if (claimStatusOf(tx) !== 'payout' || tx.claimBatchId == null) continue
@@ -261,16 +262,17 @@ export function ImportPage() {
           try {
             await closeBatchWithPayout({ batchId: batch.id, transactionId: ids[i] })
           } catch {
-            openstaand += 1
+            mislukt += 1
           }
         } else {
           openstaand += 1
         }
       }
 
-      setPayoutHint(openstaand
-        ? `${openstaand} ${openstaand === 1 ? 'uitbetaling wijkt' : 'uitbetalingen wijken'} af van het verwachte bedrag — rond ze af bij Declaraties.`
-        : null)
+      const hints = []
+      if (openstaand) hints.push(`${openstaand} ${openstaand === 1 ? 'uitbetaling wijkt' : 'uitbetalingen wijken'} af van het verwachte bedrag — rond ze af bij Declaraties.`)
+      if (mislukt) hints.push(`${mislukt} ${mislukt === 1 ? 'uitbetaling kon' : 'uitbetalingen konden'} niet automatisch aan de batch gekoppeld worden — koppel ze bij Declaraties.`)
+      setPayoutHint(hints.length ? hints.join(' ') : null)
       setSaved(txs.length)
       setStep('done')
     } catch (err) {
@@ -339,6 +341,11 @@ export function ImportPage() {
     setEditIdx(null)
   }
 
+  // Terug naar het kiezen van een bestand (ook vanuit de review).
+  function opnieuw() {
+    setStep('upload'); setPending([]); setSkipped([]); setDuplicates([]); setBron(null); setError(null)
+  }
+
   if (step === 'done') {
     return (
       <PageWrapper title="Importeer">
@@ -346,8 +353,7 @@ export function ImportPage() {
           <div style={{ filter: 'drop-shadow(0 0 20px rgba(48, 209, 88, 0.4))' }}><span className="text-5xl">✅</span></div>
           <p className="text-lg font-semibold">{saved} transacties opgeslagen!</p>
           {payoutHint && <p className="text-xs text-orange text-center px-8">{payoutHint}</p>}
-          <button onClick={() => { setStep('upload'); setPending([]); setSkipped([]); setDuplicates([]); setBron(null) }}
-            className="text-green text-sm">Nog een bestand importeren</button>
+          <button onClick={opnieuw} className="text-green text-sm">Nog een bestand importeren</button>
         </div>
       </PageWrapper>
     )
@@ -369,6 +375,13 @@ export function ImportPage() {
                 {skipped.length} overgeslagen · <button onClick={undoSkip} className="text-green font-medium">Herstel</button>
               </div>
             )}
+            <button
+              onClick={() => { if (pending.length === 0 || window.confirm('Deze import afbreken? Er wordt niets opgeslagen.')) opnieuw() }}
+              disabled={saving}
+              className="text-xs text-blue font-medium mt-0.5"
+            >
+              ‹ Ander bestand
+            </button>
           </div>
           <button onClick={handleSave} disabled={saving || pending.length === 0} className="btn-accent text-sm rounded-lg px-4 py-2 disabled:opacity-40">
             {saving ? 'Opslaan…' : 'Opslaan'}

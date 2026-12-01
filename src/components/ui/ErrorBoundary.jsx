@@ -1,4 +1,5 @@
 import { Component } from 'react'
+import { isChunkFout, herlaadEenmalig } from '../../utils/herladen'
 
 /**
  * Vangt een renderfout zodat niet de hele app wit wordt. `resetKey` wisselen
@@ -22,6 +23,9 @@ export class ErrorBoundary extends Component {
 
   componentDidCatch(error, info) {
     console.error('[ErrorBoundary]', error, info?.componentStack)
+    // Een codeblok van de vorige versie bestaat niet meer: herladen haalt de
+    // nieuwe versie op. Eén keer, zodat het offline geen lus wordt.
+    if (isChunkFout(error)) herlaadEenmalig()
   }
 
   componentDidUpdate(prev) {
@@ -38,7 +42,8 @@ export class ErrorBoundary extends Component {
     const { label = 'dit scherm', compact = false } = this.props
     // Na een nieuwe versie kan een oud codeblok (chunk) ontbreken; dan helpt
     // alleen herladen.
-    const chunkFout = /dynamically imported module|Loading chunk|Importing a module script failed/i.test(String(error?.message))
+    const chunkFout = isChunkFout(error)
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false
     return (
       <div className={compact ? 'card p-5 text-center' : 'px-5 py-16 text-center'} role="alert">
         <div className="text-2xl mb-2">⚠️</div>
@@ -46,12 +51,19 @@ export class ErrorBoundary extends Component {
           Er ging iets mis bij het tonen van {label}.
         </div>
         <div className="text-xs mt-1 break-words" style={{ color: 'var(--color-muted)' }}>
-          {chunkFout ? 'Er is waarschijnlijk een nieuwe versie van de app; herlaad de app.' : String(error?.message ?? error)}
+          {chunkFout
+            ? (offline
+              ? 'Dit onderdeel is nog niet opgeslagen voor gebruik zonder internet. Maak verbinding en herlaad de app.'
+              : 'Er is een nieuwe versie van de app; herlaad de app.')
+            : String(error?.message ?? error)}
         </div>
         <div className="flex justify-center gap-2 mt-4">
-          <button onClick={this.reset} className="px-4 py-2 rounded-full text-sm font-semibold btn-accent">
-            Opnieuw proberen
-          </button>
+          {/* Een mislukt codeblok onthoudt React; opnieuw proberen helpt dan niet. */}
+          {!chunkFout && (
+            <button onClick={this.reset} className="px-4 py-2 rounded-full text-sm font-semibold btn-accent">
+              Opnieuw proberen
+            </button>
+          )}
           <button
             onClick={() => window.location.reload()}
             className="px-4 py-2 rounded-full text-sm font-semibold"

@@ -361,10 +361,15 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
 
   async function opnieuwUitlezen(model) {
     setModelOpen(false)
+    // Opnieuw uitlezen vervangt winkel, datum, totaal en alle regels door wat
+    // het model leest; wat je zelf verbeterde is dan weg.
+    if (bon?.editedAt != null && !window.confirm('Je hebt deze bon zelf aangepast. Opnieuw uitlezen vervangt je aanpassingen door wat de AI leest. Doorgaan?')) return
     setBezig('uitlezen')
     setFout(null)
     try {
-      await extractReceiptById(receiptId, { model })
+      // Niet automatisch koppelen: een bon die je bewust loskoppelde hoort na
+      // opnieuw uitlezen niet stil terug aan dezelfde transactie te hangen.
+      await extractReceiptById(receiptId, { model, autoLink: false })
     } catch (err) {
       setFout(receiptErrorMessage(err))
     }

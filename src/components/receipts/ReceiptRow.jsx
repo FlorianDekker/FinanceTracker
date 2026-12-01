@@ -72,7 +72,7 @@ export function ReceiptRow({ transaction }) {
 
       {/* We zitten al in het formulier van deze transactie: "naar de transactie" = de viewer sluiten. */}
       {viewerId != null && (
-        <ReceiptViewer receiptId={viewerId} onClose={() => setViewerId(null)} onOpenTransaction={() => setViewerId(null)} />
+        <ReceiptViewer key={viewerId} receiptId={viewerId} onClose={() => setViewerId(null)} onOpenTransaction={() => setViewerId(null)} />
       )}
     </>
   )

@@ -267,6 +267,9 @@ export function ReceiptsPage() {
           await deleteShareRows(groep.ids)
         } catch (err) {
           opslagFout ??= receiptErrorMessage(err)
+          // Onleesbaar bestand: dat wordt bij een volgende poging niet beter.
+          // Weghalen, anders krijg je bij elke deelactie dezelfde fout terug.
+          await deleteShareRows(groep.ids).catch(() => {})
         }
       }
       if (opslagFout) setFout(opslagFout)
@@ -474,7 +477,7 @@ export function ReceiptsPage() {
         }}
       />
 
-      {viewerId != null && <ReceiptViewer receiptId={viewerId} onClose={() => setViewerId(null)} />}
+      {viewerId != null && <ReceiptViewer key={viewerId} receiptId={viewerId} onClose={() => setViewerId(null)} />}
     </PageWrapper>
   )
 }

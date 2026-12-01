@@ -432,7 +432,7 @@ export function TransactionsPage() {
           onClose={() => setShowAdd(false)}
         />
       )}
-      {viewerId != null && <ReceiptViewer receiptId={viewerId} onClose={() => setViewerId(null)} />}
+      {viewerId != null && <ReceiptViewer key={viewerId} receiptId={viewerId} onClose={() => setViewerId(null)} />}
 
       {bulkCategoryOpen && (
         <CategoryPicker
