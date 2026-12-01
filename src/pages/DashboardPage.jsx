@@ -18,6 +18,7 @@ import { db } from '../db/db'
 import { countsInTotals } from '../utils/claims'
 import { useOutstandingClaims } from '../hooks/useClaims'
 import { useTapGuard } from '../hooks/useTapGuard'
+import { useBalanceChain } from '../hooks/useBalanceChain'
 
 export function DashboardPage() {
   const { year, month, animDir, isCurrentMonth, goMonth, goToNow } = useMonth()
@@ -31,6 +32,7 @@ export function DashboardPage() {
 
   const stats = useBudgetStats(year, month)
   const claims = useOutstandingClaims()
+  const keten = useBalanceChain()
   // Bonnen die aandacht vragen: mislukt uitgelezen of met een validatie-afwijking.
   const receiptsAttention = useLiveQuery(
     () => db.receipts.where('status').anyOf(['review', 'error']).count(),
@@ -158,6 +160,27 @@ export function DashboardPage() {
             </div>
           </div>
         </div>
+
+        {/* Banksaldi sluiten niet op elkaar aan: er ontbreekt iets of er staat iets dubbel */}
+        {keten && !keten.ok && (
+          <div className="px-4 pb-1">
+            <Link
+              to="/settings/balance"
+              className="card px-4 py-3 flex items-center gap-3"
+              style={{ color: 'var(--color-text)' }}
+            >
+              <span className="text-xl">⚖️</span>
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-semibold">Saldo sluit niet</div>
+                <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                  {keten.openBreaks} {keten.openBreaks === 1 ? 'gat' : 'gaten'} in de bankregels · bekijk waar
+                </div>
+              </div>
+              <span className="text-sm font-semibold tabular-nums text-orange">{euro(keten.unexplained)}</span>
+              <span style={{ color: 'var(--color-muted)' }}>›</span>
+            </Link>
+          </div>
+        )}
 
         {/* Openstaande declaraties */}
         {claims.count > 0 && (

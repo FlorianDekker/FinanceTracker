@@ -17,6 +17,8 @@ import { headerSignature, getMapping, saveMapping } from '../utils/csvMappings'
 import { amountsMatch, claimStatusOf } from '../utils/claims'
 import { closeBatchWithPayout, useSubmittedBatches } from '../hooks/useClaims'
 import { db } from '../db/db'
+import { Link } from 'react-router-dom'
+import { balanceChains } from '../utils/balanceChain'
 import { takeFile } from '../utils/fileInput'
 
 // Velden die alleen in het reviewscherm leven en niet in de database horen.
@@ -64,6 +66,9 @@ export function ImportPage() {
   // Rijen die als "al in de app" zijn overgeslagen; per rij kun je ze toch
   // importeren. { tx, _did } met een stabiel id voor de key.
   const [duplicates, setDuplicates] = useState([])
+  // Na het opslaan: hoeveel bestaande regels een saldo kregen, en of de
+  // banksaldi op elkaar aansluiten (zie utils/balanceChain.js).
+  const [naOpslaan, setNaOpslaan] = useState(null)
   const [dupOpen, setDupOpen] = useState(false)
   // Dubbeltik op Opslaan: de state zet de knop uit, de ref vangt de tweede
   // tik op die binnenkomt voordat React opnieuw heeft gerenderd.
@@ -135,7 +140,7 @@ export function ImportPage() {
   // rijen vandaan komen (bank, waarschuwingen) en komt boven de lijst te staan.
   const toReview = useCallback(async (parsed, info) => {
     const existing = await getExistingTransactions()
-    const { fresh, duplicates: dubbel } = splitDuplicates(parsed, existing)
+    const { fresh, duplicates: dubbel, matches } = splitDuplicates(parsed, existing)
     // Eigen rekeningen: alles wat al in de app staat plus alle rekeningen uit
     // dit bestand (ook die van de overgeslagen rijen).
     const knownAccounts = collectKnownAccounts(existing, parsed)
@@ -148,7 +153,9 @@ export function ImportPage() {
     // Stabiel per rij, ook als je er later een aantal wegveegt (idx schuift dan op).
     setPending(prepared.map((tx, i) => ({ ...tx, _rid: i })))
     setSkipped([])
-    setDuplicates(dubbel.map((tx, i) => ({ tx, _did: i })))
+    // `enrich`: deze rij staat al in de app maar zonder banksaldo; bij opslaan
+    // neemt de bestaande rij het saldo en de rekening uit het bestand over.
+    setDuplicates(dubbel.map((tx, i) => ({ tx, _did: i, enrich: matches[i]?.enrich ?? null })))
     setDupOpen(false)
     setBron({ ...info, count: fresh.length })
     setStep('review')
@@ -236,7 +243,8 @@ export function ImportPage() {
   }
 
   async function handleSave() {
-    if (savingRef.current || pending.length === 0) return
+    const aanvullen = duplicates.map(d => d.enrich).filter(Boolean)
+    if (savingRef.current || (pending.length === 0 && aanvullen.length === 0)) return
     savingRef.current = true
     setSaving(true)
     setError(null)
@@ -245,7 +253,7 @@ export function ImportPage() {
       // Transacties en leergeschiedenis samen, in één Dexie-transactie. Hier
       // pas leren: een categorie die je in de review aanpast telt zo één keer
       // (als correctie, via _originalCategory), en niet als je nooit opslaat.
-      const ids = await saveImport(txs, pending)
+      const ids = await saveImport(txs, pending, aanvullen)
 
       // Gekoppelde bulkbetalingen: klopt het bedrag precies, dan sluiten we de
       // batch hier meteen af. Wijkt het af, dan blijft hij openstaan en maak je
@@ -273,6 +281,11 @@ export function ImportPage() {
       if (openstaand) hints.push(`${openstaand} ${openstaand === 1 ? 'uitbetaling wijkt' : 'uitbetalingen wijken'} af van het verwachte bedrag — rond ze af bij Declaraties.`)
       if (mislukt) hints.push(`${mislukt} ${mislukt === 1 ? 'uitbetaling kon' : 'uitbetalingen konden'} niet automatisch aan de batch gekoppeld worden — koppel ze bij Declaraties.`)
       setPayoutHint(hints.length ? hints.join(' ') : null)
+      // Sluiten de banksaldi nu op elkaar aan? Alleen tonen; een fout hierin
+      // mag het opslaan niet alsnog als mislukt laten ogen.
+      let keten = null
+      try { keten = balanceChains(await db.transactions.toArray()) } catch { /* alleen informatief */ }
+      setNaOpslaan({ aangevuld: aanvullen.length, keten })
       setSaved(txs.length)
       setStep('done')
     } catch (err) {
@@ -343,7 +356,7 @@ export function ImportPage() {
 
   // Terug naar het kiezen van een bestand (ook vanuit de review).
   function opnieuw() {
-    setStep('upload'); setPending([]); setSkipped([]); setDuplicates([]); setBron(null); setError(null)
+    setStep('upload'); setPending([]); setSkipped([]); setDuplicates([]); setBron(null); setError(null); setNaOpslaan(null)
   }
 
   if (step === 'done') {
@@ -351,7 +364,21 @@ export function ImportPage() {
       <PageWrapper title="Importeer">
         <div className="flex flex-col items-center justify-center py-20 gap-4">
           <div style={{ filter: 'drop-shadow(0 0 20px rgba(48, 209, 88, 0.4))' }}><span className="text-5xl">✅</span></div>
-          <p className="text-lg font-semibold">{saved} transacties opgeslagen!</p>
+          <p className="text-lg font-semibold">
+            {saved === 0 && naOpslaan?.aangevuld > 0 ? 'Banksaldi bijgewerkt' : `${saved} ${saved === 1 ? 'transactie' : 'transacties'} opgeslagen!`}
+          </p>
+          {naOpslaan?.aangevuld > 0 && (
+            <p className="text-xs text-muted text-center px-8">
+              {naOpslaan.aangevuld} bestaande {naOpslaan.aangevuld === 1 ? 'regel heeft' : 'regels hebben'} het banksaldo uit dit bestand gekregen.
+            </p>
+          )}
+          {naOpslaan?.keten && naOpslaan.keten.checkedRows > 0 && (
+            <Link to="/settings/balance" className={`text-xs text-center px-8 ${naOpslaan.keten.ok ? 'text-green' : 'text-orange'}`}>
+              {naOpslaan.keten.ok
+                ? '✓ De banksaldi sluiten op elkaar aan: er ontbreekt niets en er staat niets dubbel.'
+                : `⚠ De banksaldi sluiten niet overal aan (${naOpslaan.keten.openBreaks} ${naOpslaan.keten.openBreaks === 1 ? 'gat' : 'gaten'}, ${euro(naOpslaan.keten.unexplained)}). Bekijk waar ›`}
+            </Link>
+          )}
           {payoutHint && <p className="text-xs text-orange text-center px-8">{payoutHint}</p>}
           <button onClick={opnieuw} className="text-green text-sm">Nog een bestand importeren</button>
         </div>
@@ -383,7 +410,7 @@ export function ImportPage() {
               ‹ Ander bestand
             </button>
           </div>
-          <button onClick={handleSave} disabled={saving || pending.length === 0} className="btn-accent text-sm rounded-lg px-4 py-2 disabled:opacity-40">
+          <button onClick={handleSave} disabled={saving || (pending.length === 0 && !duplicates.some(d => d.enrich))} className="btn-accent text-sm rounded-lg px-4 py-2 disabled:opacity-40">
             {saving ? 'Opslaan…' : 'Opslaan'}
           </button>
         </div>
@@ -408,7 +435,7 @@ export function ImportPage() {
           {pending.length === 0 && (
             <div className="px-4 py-10 text-center text-sm text-muted">
               {skipped.length === 0 && duplicates.length > 0
-                ? `Alle ${duplicates.length} transacties uit dit bestand staan al in je app. Klopt er een niet? Importeer hem hieronder toch.`
+                ? `Alle ${duplicates.length} transacties uit dit bestand staan al in je app. Klopt er een niet? Importeer hem hieronder toch.${duplicates.some(d => d.enrich) ? ` Tik op Opslaan om ${duplicates.filter(d => d.enrich).length} bestaande regels het banksaldo uit dit bestand te geven; dan kan de app narekenen of er iets ontbreekt.` : ''}`
                 : 'Alles overgeslagen — herstel een rij of kies een ander bestand.'}
             </div>
           )}
@@ -528,7 +555,10 @@ export function ImportPage() {
               <span className="text-xl">🗂️</span>
               <div className="flex-1 min-w-0">
                 <div className="text-sm">{duplicates.length} overgeslagen: al in de app</div>
-                <div className="text-xs text-muted">Zelfde datum, bedrag en richting (en rekening) als een bestaande transactie</div>
+                <div className="text-xs text-muted">
+                  Zelfde datum, bedrag en richting (en rekening) als een bestaande transactie
+                  {duplicates.some(d => d.enrich) && ` · ${duplicates.filter(d => d.enrich).length} krijgen bij opslaan het banksaldo`}
+                </div>
               </div>
               <span className="text-sm text-muted">{dupOpen ? '⌃' : '⌄'}</span>
             </button>

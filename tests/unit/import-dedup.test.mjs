@@ -5,7 +5,7 @@ import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 const SRC = new URL('../../src', import.meta.url).href
 const { db } = await import(`${SRC}/db/db.js`)
-const { splitDuplicates, saveImport } = await import(`${SRC}/utils/importHelpers.js`)
+const { splitDuplicates, saveImport, applyEnrichment } = await import(`${SRC}/utils/importHelpers.js`)
 
 let pass = 0, fail = 0
 async function t(name, fn) {
@@ -73,7 +73,7 @@ await t('rijen zonder rekening koppelen als laatste, zodat er niets onnodig nieu
 })
 
 await t('lege invoer', () => {
-  assert.deepEqual(splitDuplicates([], []), { fresh: [], duplicates: [] })
+  assert.deepEqual(splitDuplicates([], []), { fresh: [], duplicates: [], matches: [] })
   assert.equal(splitDuplicates([rij('X', ABN)], []).fresh.length, 1)
 })
 
@@ -122,6 +122,47 @@ await t('saveImport is één transactie: faalt het leren, dan staan er ook geen 
   }
   assert.equal(await db.transactions.count(), 0, 'teruggedraaid')
   assert.equal(await db.merchantHistory.count(), 0)
+})
+
+/* ── bestaande rijen aanvullen met banksaldo ──────────────────────── */
+
+await t('duplicaat van een rij zonder saldo: de bestaande rij kan saldo en rekening overnemen', () => {
+  const bestaand = [{ id: 5, date: '2026-03-02', amount: 10, type: 'debit', note: 'oude import' }]
+  const { duplicates, matches } = splitDuplicates([rij('Bakker', ABN, { date: '2026-03-02', balance: 990 })], bestaand)
+  assert.equal(duplicates.length, 1)
+  assert.deepEqual(matches, [{ existingId: 5, enrich: { id: 5, balance: 990, account: ABN } }])
+})
+
+await t('geen aanvulling als de bestaande rij al een saldo heeft of het bestand er geen meebrengt', () => {
+  const metSaldo = [{ id: 5, date: '2026-09-10', amount: 10, type: 'debit', account: ABN, balance: 100 }]
+  assert.equal(splitDuplicates([rij('Bakker', ABN, { balance: 100 })], metSaldo).matches[0].enrich, null)
+  const zonder = [{ id: 6, date: '2026-09-10', amount: 10, type: 'debit' }]
+  assert.equal(splitDuplicates([rij('Bakker', ABN)], zonder).matches[0].enrich, null)
+})
+
+await t('een synthetische deeldeclaratie is geen bankgeld: de bankregel is nieuw', () => {
+  const synth = [{ id: 7, date: '2026-09-10', amount: 10, type: 'credit', category: 'boodschappen', claimStatus: 'open', note: 'deel werk' }]
+  const { fresh, duplicates } = splitDuplicates([rij('Terugbetaling', ABN, { type: 'credit', balance: 500 })], synth)
+  assert.equal(fresh.length, 1)
+  assert.equal(duplicates.length, 0)
+})
+
+await t('applyEnrichment vult alleen saldo en rekening aan; saveImport werkt ook zonder nieuwe rijen', async () => {
+  await db.transactions.clear()
+  await db.merchantHistory.clear()
+  const id = await db.transactions.add({ date: '2026-03-02', amount: 10, type: 'debit', category: 'boodschappen', subcategory: 'bakker', note: 'Mijn bakker' })
+  const al = await db.transactions.add({ date: '2026-03-03', amount: 5, type: 'debit', category: 'boodschappen', note: 'x', account: 'ANDERS', balance: 1 })
+  const ids = await saveImport([], [], [{ id, balance: 990, account: ABN }, { id: al, balance: 2, account: ABN }, { id: 9999, balance: 1 }])
+  assert.deepEqual(ids, [])
+  const tx = await db.transactions.get(id)
+  assert.equal(tx.balance, 990)
+  assert.equal(tx.account, ABN)
+  assert.equal(tx.category, 'boodschappen')
+  assert.equal(tx.subcategory, 'bakker')
+  assert.equal(tx.note, 'Mijn bakker', 'categorie en omschrijving blijven van jou')
+  const ongemoeid = await db.transactions.get(al)
+  assert.equal(ongemoeid.balance, 1, 'een rij met saldo wordt niet overschreven')
+  assert.equal(await applyEnrichment([{ id, balance: 5 }]), 0, 'tweede keer doet niets')
 })
 
 console.log(`\n${pass} geslaagd, ${fail} mislukt`)
