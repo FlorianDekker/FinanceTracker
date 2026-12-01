@@ -3,7 +3,7 @@ import { db } from '../db/db'
 import { addSub } from './useCategories'
 import { clusterTrips, shiftDate, suggestTripTransactions, filterIgnored, ignoreEntriesFor } from '../utils/trips/suggest'
 import { diffSplitserRows, round2, shareOf } from '../utils/trips/splitser'
-import { TRIP_ROLE_SETTLEMENT, matchedIdsOf, rejectedIdsOf, suggestMatches, tripCosts } from '../utils/trips/costs'
+import { TRIP_ROLE_REFUND, TRIP_ROLE_SETTLEMENT, matchedIdsOf, rejectedIdsOf, suggestMatches, tripCosts } from '../utils/trips/costs'
 import { findTripCategory, guessTripSub, needsTripCategory, tripSubKey, TRIP_SUBS } from '../utils/trips/subcategory'
 import { recordEvent } from '../utils/merchantLearning'
 
@@ -230,11 +230,11 @@ async function koppel(tripId, ids) {
   const bestaand = new Set(huidig.map(tx => tx.id))
   const vastmaken = [...gewenst].filter(id => !bestaand.has(id))
   if (losmaken.length) {
-    await db.transactions.where('id').anyOf(losmaken).modify({ tripId: null })
+    await db.transactions.where('id').anyOf(losmaken).modify({ tripId: null, tripRole: null })
     await forgetTripItemLinks(losmaken)
   }
   if (vastmaken.length) {
-    await db.transactions.where('id').anyOf(vastmaken).modify({ tripId })
+    await db.transactions.where('id').anyOf(vastmaken).modify({ tripId, tripRole: null })
     await forgetTripItemLinks(vastmaken, { exceptTripId: tripId })
   }
 }
@@ -289,11 +289,14 @@ export async function restoreTripItemLinks(links) {
 
 /**
  * De rol van een banktransactie binnen zijn vakantie: `'settlement'`
- * (verrekening met reisgenoten: buiten je eigen kosten, wel in de afstemming)
- * of `null` (gewoon: eigen uitgave of terugbetaling). Zie `tripCosts`.
+ * (verrekening met reisgenoten: buiten je eigen kosten, wel in de afstemming),
+ * `'refund'` (terugbetaling van een winkel: verlaagt je kosten) of `null`
+ * (geen rol: een afschrijving is een eigen uitgave, een bijschrijving geldt
+ * als verrekening). Zie `tripCosts`.
  */
 export async function setTripTxRole(txId, role) {
-  await db.transactions.update(txId, { tripRole: role === TRIP_ROLE_SETTLEMENT ? TRIP_ROLE_SETTLEMENT : null })
+  const geldig = role === TRIP_ROLE_SETTLEMENT || role === TRIP_ROLE_REFUND ? role : null
+  await db.transactions.update(txId, { tripRole: geldig })
 }
 
 /* ------------------------------------------------------------------ *

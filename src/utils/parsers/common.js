@@ -116,8 +116,23 @@ export function parseAmount(value, decimal = 'auto') {
  */
 export function parseAmountInput(value) {
   const s = String(value ?? '').replace(/[\s€]/g, '')
-  if (!/^[-+]?(\d[\d.,]*|[.,]\d+)$/.test(s)) return null
-  return parseAmount(s)
+  const m = s.match(/^([-+]?)(.*)$/)
+  const kaal = m[2]
+  // Toegestaan: '1250', '12,5', '12.50', '1.250', '1.250,00', '1,250.00', ',50'.
+  // Niet: '1,2,3', '12.5.3', '12,345', '12.3456' — liever een melding dan stil
+  // een bedrag dat duizend keer te groot is.
+  // Punt als duizendtal, komma als decimaal (Nederlands):
+  const nl = /^(?:\d{1,3}(?:[.]\d{3})+|\d+)?(?:,\d{1,2})?$/
+  // Punt als decimaal; komma als duizendtal alleen mét een punt-decimaal erachter
+  // ('1,250.00'): een losse '12,345' is hier eerder een typefout dan twaalfduizend.
+  const en = /^(?:\d{1,3}(?:,\d{3})+[.]\d{1,2}|\d*[.]\d{1,2})$/
+  if (!kaal || !/\d/.test(kaal)) return null
+  let n
+  if (nl.test(kaal)) n = Number(kaal.replace(/[.]/g, '').replace(',', '.'))
+  else if (en.test(kaal)) n = Number(kaal.replace(/,/g, ''))
+  else return null
+  if (!Number.isFinite(n)) return null
+  return m[1] === '-' ? -n : n
 }
 
 /* ── Merchant / omschrijving ──────────────────────────────────────────── */

@@ -22,7 +22,7 @@ import {
   setTripItemNoBank,
   setTripTxRole,
 } from '../../hooks/useTrips'
-import { TRIP_ROLE_SETTLEMENT, isTripSettlement, matchedIdsOf, matchGroup, tripCosts } from '../../utils/trips/costs'
+import { TRIP_ROLE_REFUND, TRIP_ROLE_SETTLEMENT, isTripRefund, isTripSettlement, matchedIdsOf, matchGroup, tripCosts } from '../../utils/trips/costs'
 import { findTripCategory, needsTripCategory, subLabelOf } from '../../utils/trips/subcategory'
 import { tripIcon } from '../../utils/trips/country'
 import { euro, euroParts, fmtDate } from '../../utils/formatters'
@@ -97,7 +97,12 @@ export function TripDetailSheet({ tripId, onClose }) {
   )
   const teDoen = (txs ?? []).filter(tx => needsTripCategory(tx, vakantieCat?.key)).length
   const terugbetalingen = costs.refundTxIds.length
-  const wisselRol = tx => setTripTxRole(tx.id, isTripSettlement(tx) ? null : TRIP_ROLE_SETTLEMENT)
+  // Afschrijving: wel/geen verrekening. Bijschrijving: wel/geen terugbetaling
+  // van een winkel (zonder rol is een bijschrijving een verrekening).
+  const wisselRol = tx => (tx.type === 'credit'
+    ? setTripTxRole(tx.id, isTripRefund(tx) ? null : TRIP_ROLE_REFUND)
+    : setTripTxRole(tx.id, isTripSettlement(tx) ? null : TRIP_ROLE_SETTLEMENT))
+  const rolAan = tx => (tx.type === 'credit' ? isTripRefund(tx) : isTripSettlement(tx))
 
   async function zetOpVakantie() {
     if (!window.confirm(
@@ -183,7 +188,7 @@ export function TripDetailSheet({ tripId, onClose }) {
           {costs.hasSplitser && terugbetalingen > 0 && (
             <p className="text-[11px] text-muted mt-1 px-1">
               ↩ {terugbetalingen} {terugbetalingen === 1 ? 'bijschrijving telt als terugbetaling en verlaagt' : 'bijschrijvingen tellen als terugbetaling en verlagen'} je
-              kosten ({euro(costs.bankRefunds)}). Is het geld van een reisgenoot? Zet hem dan bij Bank op ⇄ verrekening.
+              kosten ({euro(costs.bankRefunds)}). Was het toch geld van een reisgenoot? Zet ↩ terugbetaling dan bij Bank weer uit.
             </p>
           )}
           {costs.openClaimCount > 0 && (
@@ -300,8 +305,8 @@ export function TripDetailSheet({ tripId, onClose }) {
                     badge={
                       isOpenClaim(tx) ? 'declaratie'
                       : gedekt.has(tx.id) ? 'via Splitser'
-                      : isTripSettlement(tx) ? null
-                      : tx.type === 'credit' ? 'terugbetaling'
+                      : isTripRefund(tx) ? 'terugbetaling'
+                      : costs.hasSplitser && isTripSettlement(tx) ? 'verrekening'
                       : null
                     }
                     amount={tx.amount}
@@ -309,18 +314,20 @@ export function TripDetailSheet({ tripId, onClose }) {
                     gedimd={isOpenClaim(tx) || gedekt.has(tx.id) || (costs.hasSplitser && isTripSettlement(tx))}
                     // Verrekening met een reisgenoot (beide richtingen): telt niet
                     // als eigen kosten, wel in de afstemming met Splitser.
-                    trailing={!isOpenClaim(tx) && !gedekt.has(tx.id) && (
+                    trailing={costs.hasSplitser && !isOpenClaim(tx) && !gedekt.has(tx.id) && (
                       <button
                         onClick={() => wisselRol(tx)}
                         role="switch"
-                        aria-checked={isTripSettlement(tx)}
+                        aria-checked={rolAan(tx)}
                         className="rounded-full px-2 py-1 text-[10px] font-semibold shrink-0"
-                        style={isTripSettlement(tx)
+                        style={rolAan(tx)
                           ? { background: 'var(--color-accent-dim)', color: 'var(--color-accent)' }
                           : { background: 'var(--color-surface-2)', color: 'var(--color-muted)' }}
-                        title="Verrekening met een reisgenoot: telt niet als eigen kosten"
+                        title={tx.type === 'credit'
+                          ? 'Terugbetaling van een winkel of hotel: verlaagt je eigen kosten'
+                          : 'Verrekening met een reisgenoot: telt niet als eigen kosten'}
                       >
-                        ⇄ verrekening
+                        {tx.type === 'credit' ? '↩ terugbetaling' : '⇄ verrekening'}
                       </button>
                     )}
                     onClick={() => setEditTx(tx)}

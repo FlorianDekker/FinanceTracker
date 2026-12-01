@@ -12,14 +12,19 @@
  *                 terug. Wat het jou kostte staat al in Splitser (myShare),
  *                 dus een verrekening hoort niet bij je eigen kosten — wel bij
  *                 de afstemming bank ↔ Splitser.
- *   null          gewoon: een afschrijving is een eigen uitgave, een
- *                 bijschrijving een terugbetaling (statiegeld, een hotel dat
- *                 iets terugstort) en verlaagt je eigen kosten.
+ *   'refund'      alleen bij een bijschrijving: een terugbetaling van een
+ *                 winkel of hotel (statiegeld, een geannuleerde nacht). Die
+ *                 verlaagt je eigen kosten.
+ *   geen rol      een afschrijving is een eigen uitgave. Een bijschrijving
+ *                 zonder rol geldt als verrekening: op een reis met Splitser
+ *                 is geld dat binnenkomt bijna altijd een reisgenoot die
+ *                 terugbetaalt, en zo rekende de app het ook vóór de rollen
+ *                 bestonden — bestaande reizen houden dus hun bedrag.
  * Daarom:
  *
  *   splitserShare   Σ item.myShare
  *   bankNotCovered  Σ gewone trip-afschrijvingen die géén Splitser-regel dekt
- *   bankRefunds     Σ gewone trip-bijschrijvingen (terugbetalingen)
+ *   bankRefunds     Σ trip-bijschrijvingen met de rol 'refund'
  *   myCost          splitserShare + bankNotCovered − bankRefunds
  *   bankOut         Σ trip-afschrijvingen (ook verrekeningen)
  *   bankIn          Σ trip-bijschrijvingen (ook verrekeningen)
@@ -49,10 +54,21 @@ const bedrag = tx => Number(tx?.amount) || 0
 
 /** `tx.tripRole` voor een verrekening met reisgenoten (zie de uitleg bovenaan). */
 export const TRIP_ROLE_SETTLEMENT = 'settlement'
+/** `tx.tripRole` voor een terugbetaling van een winkel of hotel (alleen bijschrijvingen). */
+export const TRIP_ROLE_REFUND = 'refund'
 
-/** Is deze banktransactie een verrekening met reisgenoten? */
+/** Is deze bijschrijving een terugbetaling die je eigen kosten verlaagt? */
+export function isTripRefund(tx) {
+  return tx?.type === 'credit' && tx?.tripRole === TRIP_ROLE_REFUND
+}
+
+/**
+ * Is deze banktransactie een verrekening met reisgenoten? Een bijschrijving
+ * zonder rol telt ook als verrekening (zie de uitleg bovenaan).
+ */
 export function isTripSettlement(tx) {
-  return tx?.tripRole === TRIP_ROLE_SETTLEMENT
+  if (tx?.tripRole === TRIP_ROLE_SETTLEMENT) return true
+  return tx?.type === 'credit' && !isTripRefund(tx)
 }
 
 /** Telt deze banktransactie mee in de vakantiekosten? */
@@ -205,7 +221,7 @@ export function tripCosts({ items = [], transactions = [], from = null, to = nul
   const credits = meetellend.filter(tx => tx.type === 'credit')
   const verrekeningen = meetellend.filter(isTripSettlement)
   const ongedekt = debits.filter(tx => !gedekt.has(tx.id) && !isTripSettlement(tx))
-  const terug = credits.filter(tx => !isTripSettlement(tx))
+  const terug = credits.filter(isTripRefund)
 
   const bankOut = round2(debits.reduce((s, tx) => s + bedrag(tx), 0))
   const bankIn = round2(credits.reduce((s, tx) => s + bedrag(tx), 0))

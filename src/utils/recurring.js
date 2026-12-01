@@ -17,7 +17,7 @@ export const VENSTER_MAANDEN = 25
  * Herkende intervallen, in maanden. Een groep zonder herkenbaar ritme (de
  * tussenpozen zijn langer dan ruim een jaar) is geen vaste last.
  */
-export const INTERVAL_LABELS = { 1: 'maand', 3: 'kwartaal', 6: 'halfjaar', 12: 'jaar' }
+export const INTERVAL_LABELS = { 1: 'maand', 2: 'twee maanden', 3: 'kwartaal', 6: 'halfjaar', 12: 'jaar' }
 
 /**
  * Sleutel waaronder betalingen van dezelfde vaste last samenkomen:
@@ -55,9 +55,9 @@ export function vandaag(d = new Date()) {
 
 /**
  * Het ritme van een post uit de maanden waarin betaald werd: de mediaan van
- * de tussenpozen, afgerond op maand, kwartaal, halfjaar of jaar.
+ * de tussenpozen, afgerond op maand, twee maanden, kwartaal, halfjaar of jaar.
  * @param maanden  oplopende, unieke 'YYYY-MM'
- * @returns 1 | 3 | 6 | 12, of null zonder herkenbaar ritme
+ * @returns 1 | 2 | 3 | 6 | 12, of null zonder herkenbaar ritme
  */
 export function bepaalInterval(maanden) {
   if ((maanden?.length ?? 0) < 2) return null
@@ -65,6 +65,7 @@ export function bepaalInterval(maanden) {
   for (let i = 1; i < maanden.length; i++) gaten.push(maandIndex(maanden[i]) - maandIndex(maanden[i - 1]))
   const g = mediaan(gaten)
   if (g <= 1.5) return 1
+  if (g <= 2.5) return 2
   if (g <= 4.5) return 3
   if (g <= 8) return 6
   if (g <= 14) return 12
@@ -96,7 +97,7 @@ export function leesVenster(maand) {
  *
  * Per post:
  *  - `amount`     het bedrag per betaling (mediaan van alle betalingen);
- *  - `interval`   1, 3, 6 of 12 maanden; `intervalLabel` 'maand', ...;
+ *  - `interval`   1, 2, 3, 6 of 12 maanden; `intervalLabel` 'maand', ...;
  *  - `perMaand`   maandequivalent (amount / interval);
  *  - `perJaar`    jaarbedrag (amount × 12 / interval);
  *  - `verwacht`   volgens het interval valt er in `maand` een betaling;

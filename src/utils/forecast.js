@@ -18,17 +18,21 @@ import { sumSpending } from './spending'
  * @param dagenInMaand
  * @param gemiddeld     gemiddelde maanduitgave in de voorgaande maanden, of null
  * @param isFixed       vaste categorie
- * @param nogVerwacht   vaste lasten die deze maand nog komen (alleen bij isFixed)
+ * @param nogVerwacht   vaste lasten die deze maand nog komen. Bij een vaste
+ *                      categorie is dat de hele rest van de maand; bij een
+ *                      variabele categorie is het de ondergrens (de huur komt
+ *                      ook als het tempo tot nu toe laag was).
  */
 export function voorspelCategorie({ spent = 0, dag, dagenInMaand, gemiddeld = null, isFixed = false, nogVerwacht = 0 }) {
   if (dag >= dagenInMaand) return spent
   if (isFixed) return spent + nogVerwacht
   const restDagen = dagenInMaand - dag
   const tempoNu = dag > 0 ? Math.max(0, spent) / dag : 0
-  if (gemiddeld == null) return spent + restDagen * tempoNu
+  const ondergrens = spent + Math.max(0, nogVerwacht)
+  if (gemiddeld == null) return Math.max(ondergrens, spent + restDagen * tempoNu)
   const tempoEerder = Math.max(0, gemiddeld) / dagenInMaand
   const gewicht = dag / dagenInMaand
-  return spent + restDagen * (gewicht * tempoNu + (1 - gewicht) * tempoEerder)
+  return Math.max(ondergrens, spent + restDagen * (gewicht * tempoNu + (1 - gewicht) * tempoEerder))
 }
 
 /**

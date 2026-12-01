@@ -81,16 +81,20 @@ async function verwerkGedeeldeBon(event) {
   return Response.redirect(`${SHARE_TARGET_PATH}?share=1`, 303)
 }
 
-// Alleen een POST van onze eigen origin, of een zonder Origin/Referer (zo
-// komt het deelmenu van Android binnen), mag iets in de inbox zetten. Een
-// formulier op een andere site kan anders ongevraagd "bonnen" bij ons
-// afleveren.
-function vanEigenOrigin(waarde) {
-  if (!waarde || waarde === 'about:client') return true
+// Een formulier op een andere website mag niet ongevraagd "bonnen" bij ons
+// afleveren. We weigeren daarom alleen wat aantoonbaar van een vreemde
+// http(s)-origin komt. Geen header, een onleesbare waarde of de letterlijke
+// "null" laten we door: het deelmenu van Android stuurt afhankelijk van de
+// Chrome-versie de eigen origin, niets of "null" mee, en een echte deelactie
+// weigeren is erger dan een rommelbon die je zo weer weggooit.
+function vanVreemdeSite(waarde) {
+  if (!waarde || waarde === 'about:client' || waarde === 'null') return false
   try {
-    return new URL(waarde).origin === self.location.origin
+    const url = new URL(waarde)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+    return url.origin !== self.location.origin
   } catch {
-    return false   // ook de letterlijke "null" van een sandbox/data:-pagina
+    return false
   }
 }
 
@@ -99,7 +103,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'POST') return
   const url = new URL(request.url)
   if (!url.pathname.endsWith(SHARE_TARGET_PATH)) return
-  if (!vanEigenOrigin(request.headers.get('Origin')) || !vanEigenOrigin(request.referrer || request.headers.get('Referer'))) {
+  if (vanVreemdeSite(request.headers.get('Origin')) || vanVreemdeSite(request.referrer || request.headers.get('Referer'))) {
     event.respondWith(Response.redirect(`${SHARE_TARGET_PATH}?share=1&shareError=1`, 303))
     return
   }

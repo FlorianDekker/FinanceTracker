@@ -170,11 +170,25 @@ await t('verrekening: mijn overboeking voor het hotel van een reisgenoot telt ni
   const fout = K.tripCosts({ items, transactions: [{ ...overboeking, tripRole: null }] })
   assert.equal(fout.myCost, 400)
 })
-await t('terugbetaling: een bijschrijving zonder verrekening-rol verlaagt mijn kosten', () => {
+await t('bijschrijving zonder rol op een reis met Splitser verlaagt mijn kosten niet (oude reizen houden hun bedrag)', () => {
+  const items = [{ id: 1, date: '2026-07-11', amount: 400, myShare: 200, category: 'vakantie', subcategory: 'overnachting', payer: 'Florian', matchedTxIds: [1] }]
+  const txs = [
+    bank(1, '2026-07-11', 400, { subcategory: 'overnachting' }),            // ik schiet het hotel voor
+    bank(2, '2026-07-15', 200, { type: 'credit', category: 'bankoverschrijving' }), // reisgenoot betaalt terug, géén rol
+  ]
+  const c = K.tripCosts({ items, transactions: txs, from: '2026-07-11', to: '2026-07-15' })
+  assert.equal(c.myCost, 200, 'mijn aandeel, niet 0')
+  assert.equal(c.bankRefunds, 0)
+  assert.equal(c.reconcile, 0)
+  assert.deepEqual(c.settlementTxIds, [2])
+  assert.equal(K.isTripSettlement(txs[1]), true)
+  assert.equal(K.isTripRefund(txs[1]), false)
+})
+await t('terugbetaling: een bijschrijving met de rol refund verlaagt mijn kosten', () => {
   const items = [{ id: 1, date: '2026-07-11', amount: 60, myShare: 30, category: 'vakantie', subcategory: '', payer: 'Dani', matchedTxIds: [] }]
   const txs = [
     bank(1, '2026-07-12', 80, { subcategory: 'activiteiten' }),
-    bank(2, '2026-07-15', 50, { type: 'credit', category: 'vakantie', subcategory: 'overnachting' }),   // hotel stort terug
+    bank(2, '2026-07-15', 50, { type: 'credit', category: 'vakantie', subcategory: 'overnachting', tripRole: 'refund' }),   // hotel stort terug
     bank(3, '2026-07-16', 30, { type: 'credit', category: 'bankoverschrijving', tripRole: 'settlement' }),  // Dani verrekent
   ]
   const c = K.tripCosts({ items, transactions: txs, from: '2026-07-11', to: '2026-07-16' })

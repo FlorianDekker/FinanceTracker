@@ -85,5 +85,15 @@ t('parseAmountInput: teken blijft staan, onzin wordt null', () => {
   assert.equal(parseAmountInput('1-2'), null)
 })
 
+t('parseAmountInput: dubbelzinnige invoer wordt geweigerd in plaats van stil ×1000', () => {
+  for (const [invoer, uit] of [['1250', 1250], ['12,5', 12.5], ['1.250', 1250], ['1.250,00', 1250], ['1,250.00', 1250], ['.5', 0.5], ['1.000.000,00', 1000000]]) {
+    assert.equal(parseAmountInput(invoer), uit, invoer)
+  }
+  for (const invoer of ['1,2,3', '12.5.3', '12,345', '1,250', '12.3456', '12,']) {
+    assert.equal(parseAmountInput(invoer), null, invoer)
+  }
+})
+
 console.log(`\n${n} bedrag-tests geslaagd`)
 process.exit(0)
+

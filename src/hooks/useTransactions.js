@@ -158,7 +158,16 @@ export async function bulkSetCategory(ids, category, subcategory = '') {
 /** Zet alle geselecteerde transacties op deze vakantie (of `null` voor "geen"). */
 export async function bulkSetTrip(ids, tripId) {
   if (!ids?.length) return 0
-  await db.transactions.where('id').anyOf(ids).modify({ tripId })
+  const doel = tripId ?? null
+  await db.transaction('rw', db.transactions, db.tripItems, async () => {
+    const txs = (await db.transactions.bulkGet(ids)).filter(Boolean)
+    // Alleen wat echt van vakantie wisselt: die raakt zijn rol in de oude reis
+    // kwijt (verrekening/terugbetaling) en verdwijnt uit de Splitser-regels daar.
+    const verhuizers = txs.filter(tx => (tx.tripId ?? null) !== doel).map(tx => tx.id)
+    if (!verhuizers.length) return
+    await db.transactions.where('id').anyOf(verhuizers).modify({ tripId: doel, tripRole: null })
+    await forgetTripItemLinks(verhuizers, { exceptTripId: doel })
+  })
   return ids.length
 }
 

@@ -103,7 +103,7 @@ splitserShare   = Σ item.myShare
 bankNotCovered  = Σ tx.amount over trip-debits die door géén item gematcht zijn,
                   geen verrekening zijn en niet isOpenClaim (voorgeschoten
                   werkkosten tellen niet)
-bankRefunds     = Σ trip-credits die geen verrekening zijn (terugbetalingen)
+bankRefunds     = Σ trip-credits met tripRole 'refund' (terugbetalingen van een winkel/hotel)
 myCost          = splitserShare + bankNotCovered − bankRefunds
 bankOut         = Σ trip-debits (excl. open claims, incl. verrekeningen)
 bankIn          = Σ trip-credits (incl. verrekeningen)
@@ -360,14 +360,18 @@ Nu heeft elke banktransactie binnen een reis een rol, het veld
   eigen kosten — wat het jou kostte staat al in Splitser — wel in `bankOut`/
   `bankIn` en dus in de afstemming `reconcile`. Is nooit de betaling van een
   Splitser-regel (niet in `suggestMatches`, niet in de kandidatenlijst).
-- `null` = gewoon: een afschrijving is een eigen uitgave, een bijschrijving
-  een terugbetaling die je eigen kosten verlaagt (`bankRefunds`).
+- `'refund'` = **terugbetaling** van een winkel of hotel (alleen bij een
+  bijschrijving): verlaagt je eigen kosten (`bankRefunds`).
+- geen rol = een afschrijving is een eigen uitgave; een bijschrijving geldt
+  als verrekening. Zo rekende de app vóór de rollen bestonden, dus bestaande
+  reizen houden hun bedrag zonder dat je iets hoeft te markeren.
 
 Zonder Splitser verandert er niets: `myCost = bankNet`, verrekeningen
 inbegrepen (dan is er geen andere bron voor "jouw deel").
 
 In het vakantiedetail, tab **Bank**, staat bij elke transactie die niet gedekt
-en geen lopende declaratie is een schakelaar **⇄ verrekening**
+en geen lopende declaratie is een schakelaar: **⇄ verrekening** bij een
+afschrijving, **↩ terugbetaling** bij een bijschrijving (alleen op een reis met Splitser)
 (`setTripTxRole`). Tab **Regels** toont terugbetalingen als negatieve bankregel
 (badge "terug"); boven de donut staat een melding zolang er met Splitser
 bijschrijvingen als terugbetaling meetellen. `tripCosts` levert daarvoor ook

@@ -237,7 +237,9 @@ export function sumAmount(txs) {
  * halen, verwijderen en een bedragwijziging.
  */
 export function batchExpectedTotal(items) {
-  return sumAmount((items ?? []).filter(isClaim))
+  // Een afgekeurd item blijft in de batch staan (historie), maar werk betaalt
+  // het niet meer uit: het hoort dus niet in het verwachte bedrag.
+  return sumAmount((items ?? []).filter(tx => isClaim(tx) && claimStatusOf(tx) !== 'rejected'))
 }
 
 /** Is deze open declaratie over de termijn heen (dus niet meer in te dienen)? */

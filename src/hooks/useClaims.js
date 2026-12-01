@@ -64,7 +64,9 @@ export function useOutstandingClaims() {
 
 /** Markeert of ontmarkeert een bestaande transactie als declaratie. */
 export async function setClaimStatus(id, status) {
-  return db.transactions.update(id, { claimStatus: status ?? null })
+  if (status != null) return db.transactions.update(id, { claimStatus: status })
+  // Geen declaratie meer: dan ook uit zijn batch, en het batchtotaal bijwerken.
+  return unmarkClaim(id)
 }
 
 /** Alles wat met declaraties te maken heeft (inclusief de uitbetalingen). */
@@ -323,7 +325,10 @@ function learnFromRejections(decisions) {
 
 /** "Niet declareren" / afgekeurd, zonder dat er een betaling aan te pas komt. */
 export async function rejectClaims(decisions) {
-  await db.transaction('rw', db.transactions, () => applyRejections(decisions))
+  await db.transaction('rw', db.transactions, db.claimBatches, async () => {
+    await applyRejections(decisions)
+    await refreshBatchTotals((decisions ?? []).map(d => d.tx?.claimBatchId))
+  })
   learnFromRejections(decisions)
 }
 
@@ -443,7 +448,13 @@ export async function closeBatchWithPayout({ batchId, transactionId, rejections 
  * staan (die was misschien juist gecorrigeerd).
  */
 export async function resubmitClaim(id) {
-  return db.transactions.update(id, { claimStatus: 'open', claimBatchId: null })
+  return db.transaction('rw', db.transactions, db.claimBatches, async () => {
+    const tx = await db.transactions.get(id)
+    if (!tx) return 0
+    await db.transactions.update(id, { claimStatus: 'open', claimBatchId: null })
+    await refreshBatchTotals([tx.claimBatchId])
+    return 1
+  })
 }
 
 /**

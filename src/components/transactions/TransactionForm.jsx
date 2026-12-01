@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { addTransaction, updateTransaction, deleteTransaction, restoreTransaction } from '../../hooks/useTransactions'
+import { addTransaction, updateTransaction, deleteTransaction, restoreTransaction, bulkSetTrip } from '../../hooks/useTransactions'
 import { useCategories } from '../../hooks/useCategories'
 import { useToast } from '../../hooks/useToast'
 import { today } from '../../utils/formatters'
@@ -334,7 +334,7 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
           setTripId(id)
           setTripOpen(false)
           // Bestaande transactie: meteen bewaren, ook als je het formulier daarna sluit.
-          if (existing?.id != null) await updateTransaction(existing.id, { tripId: id })
+          if (existing?.id != null) await bulkSetTrip([existing.id], id)
         }}
       />
 
