@@ -1,17 +1,20 @@
-# Lint, unit-tests en build op elke push en pull request.
+# Lint, unit-tests, repo-scan en build op elke push naar main en elke pull request.
 # De e2e-tests (Playwright) draaien hier bewust niet: die horen bij de lokale controle.
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
@@ -19,4 +22,21 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - name: Geheimen en echte rekeningnummers
+        run: npm run check:repo
       - run: npm run build
+
+  # Controles op de repo zelf: kloppen de workflows en het risicoscript.
+  repo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Workflows (actionlint)
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
+
+      - name: Risiconiveaus
+        run: bash tests/risico.test.sh
