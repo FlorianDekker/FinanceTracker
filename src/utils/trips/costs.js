@@ -4,19 +4,38 @@
  * Twee bronnen die elkaar overlappen: de bank (wat er van jouw rekening ging)
  * en Splitser (wie wat voorschoot en wie welk deel droeg). Een Splitser-regel
  * waar jíj de betaler bent, is meestal ook een bankregel — die zou anders
- * dubbel tellen. Daarom:
+ * dubbel tellen.
+ *
+ * Elke banktransactie van een reis heeft een rol (`tx.tripRole`):
+ *   'settlement'  verrekening met reisgenoten, in beide richtingen: jij maakt
+ *                 je deel van het hotel over, of een reisgenoot betaalt jou
+ *                 terug. Wat het jou kostte staat al in Splitser (myShare),
+ *                 dus een verrekening hoort niet bij je eigen kosten — wel bij
+ *                 de afstemming bank ↔ Splitser.
+ *   'refund'      alleen bij een bijschrijving: een terugbetaling van een
+ *                 winkel of hotel (statiegeld, een geannuleerde nacht). Die
+ *                 verlaagt je eigen kosten.
+ *   geen rol      een afschrijving is een eigen uitgave. Een bijschrijving
+ *                 zonder rol geldt als verrekening: op een reis met Splitser
+ *                 is geld dat binnenkomt bijna altijd een reisgenoot die
+ *                 terugbetaalt, en zo rekende de app het ook vóór de rollen
+ *                 bestonden — bestaande reizen houden dus hun bedrag.
+ * Daarom:
  *
  *   splitserShare   Σ item.myShare
- *   bankNotCovered  Σ trip-afschrijvingen die géén Splitser-regel dekt
- *   myCost          splitserShare + bankNotCovered
- *   bankOut         Σ trip-afschrijvingen
- *   bankIn          Σ trip-bijschrijvingen (verrekeningen van reisgenoten)
+ *   bankNotCovered  Σ gewone trip-afschrijvingen die géén Splitser-regel dekt
+ *   bankRefunds     Σ trip-bijschrijvingen met de rol 'refund'
+ *   myCost          splitserShare + bankNotCovered − bankRefunds
+ *   bankOut         Σ trip-afschrijvingen (ook verrekeningen)
+ *   bankIn          Σ trip-bijschrijvingen (ook verrekeningen)
  *   bankNet         bankOut − bankIn
  *   reconcile       bankNet − myCost   (≈ 0 als alles verrekend is)
  *
  * Lopende declaraties (voorgeschoten werkkosten) mogen wél in een vakantie
  * zitten maar tellen nergens mee: `isOpenClaim` houdt ze buiten de sommen.
- * Zonder Splitser is `myCost` gewoon `bankNet`.
+ * Zonder Splitser is `myCost` gewoon `bankNet`, verrekeningen inbegrepen: dan
+ * is er geen andere bron voor "jouw deel", en is wat je overmaakte of
+ * terugkreeg precies wat het verschil maakt.
  *
  * De verdeling per (sub)categorie kent twee waarheden naast elkaar: `mine`
  * (wat het jou kostte) en `bank` (wat er van je rekening ging). Sleutel is
@@ -33,6 +52,25 @@ export const round2 = n => Math.round((Number(n) || 0) * 100) / 100
 
 const bedrag = tx => Number(tx?.amount) || 0
 
+/** `tx.tripRole` voor een verrekening met reisgenoten (zie de uitleg bovenaan). */
+export const TRIP_ROLE_SETTLEMENT = 'settlement'
+/** `tx.tripRole` voor een terugbetaling van een winkel of hotel (alleen bijschrijvingen). */
+export const TRIP_ROLE_REFUND = 'refund'
+
+/** Is deze bijschrijving een terugbetaling die je eigen kosten verlaagt? */
+export function isTripRefund(tx) {
+  return tx?.type === 'credit' && tx?.tripRole === TRIP_ROLE_REFUND
+}
+
+/**
+ * Is deze banktransactie een verrekening met reisgenoten? Een bijschrijving
+ * zonder rol telt ook als verrekening (zie de uitleg bovenaan).
+ */
+export function isTripSettlement(tx) {
+  if (tx?.tripRole === TRIP_ROLE_SETTLEMENT) return true
+  return tx?.type === 'credit' && !isTripRefund(tx)
+}
+
 /** Telt deze banktransactie mee in de vakantiekosten? */
 export function countsInTrip(tx) {
   return !!tx && !isOpenClaim(tx)
@@ -48,6 +86,14 @@ export function countsInTrip(tx) {
 export function matchedIdsOf(item) {
   if (Array.isArray(item?.matchedTxIds)) return item.matchedTxIds.filter(id => id != null)
   return item?.matchedTxId != null ? [item.matchedTxId] : []
+}
+
+/**
+ * Banktransacties die je bij deze regel met de hand hebt losgehaald: die stelt
+ * automatisch koppelen bij deze regel niet opnieuw voor.
+ */
+export function rejectedIdsOf(item) {
+  return Array.isArray(item?.rejectedTxIds) ? item.rejectedTxIds.filter(id => id != null) : []
 }
 
 /**
@@ -89,27 +135,35 @@ export function matchGroup(itemId, items, transactions) {
  *
  * Alleen regels die ík heb voorgeschoten kunnen een bankregel zijn. Match op
  * bedrag (± 1 cent) en datum (± 2 dagen); bij meerdere kandidaten wint de
- * dichtstbijzijnde datum. Elke banktransactie wordt hoogstens één keer gebruikt:
- * automatisch koppelen blijft één op één, samenvoegen doe je met de hand.
+ * dichtstbijzijnde datum, en bij een gelijke afstand een transactie die al aan
+ * de vakantie `tripId` hangt. Een verrekening is nooit een kandidaat, en een
+ * transactie in `item.rejectedTxIds` (met de hand losgehaald) bij die regel
+ * ook niet. Elke banktransactie wordt hoogstens één keer gebruikt: automatisch
+ * koppelen blijft één op één, samenvoegen doe je met de hand.
  *
  * @returns {Map<any, number>} itemId (of index) → transactie-id
  */
-export function suggestMatches(items, transactions, myName, { dagen = 2 } = {}) {
-  const vrij = (transactions ?? []).filter(tx => tx && tx.type === 'debit' && countsInTrip(tx))
+export function suggestMatches(items, transactions, myName, { dagen = 2, tripId = null } = {}) {
+  const vrij = (transactions ?? []).filter(tx => tx && tx.type === 'debit' && countsInTrip(tx) && !isTripSettlement(tx))
   const gebruikt = new Set()
   const uit = new Map()
   const naam = String(myName ?? '').toLowerCase()
+  const opReis = tx => tripId != null && tx.tripId === tripId
 
   ;(items ?? []).forEach((item, i) => {
     if (!item) return
     if (naam && String(item.payer ?? '').toLowerCase() !== naam) return
+    const afgewezen = new Set(rejectedIdsOf(item))
     let beste = null
     let besteAfstand = Infinity
     for (const tx of vrij) {
-      if (gebruikt.has(tx.id)) continue
+      if (gebruikt.has(tx.id) || afgewezen.has(tx.id)) continue
       if (Math.abs(bedrag(tx) - (Number(item.amount) || 0)) > 0.01) continue
       const afstand = Math.abs(dagenTussen(item.date, tx.date))
-      if (afstand > dagen || afstand >= besteAfstand) continue
+      if (afstand > dagen || afstand > besteAfstand) continue
+      // Gelijke afstand: alleen wisselen als deze al aan de reis hangt en de
+      // huidige beste niet.
+      if (afstand === besteAfstand && !(opReis(tx) && !opReis(beste))) continue
       beste = tx
       besteAfstand = afstand
     }
@@ -165,20 +219,24 @@ export function tripCosts({ items = [], transactions = [], from = null, to = nul
 
   const debits = meetellend.filter(tx => tx.type === 'debit')
   const credits = meetellend.filter(tx => tx.type === 'credit')
-  const ongedekt = debits.filter(tx => !gedekt.has(tx.id))
+  const verrekeningen = meetellend.filter(isTripSettlement)
+  const ongedekt = debits.filter(tx => !gedekt.has(tx.id) && !isTripSettlement(tx))
+  const terug = credits.filter(isTripRefund)
 
   const bankOut = round2(debits.reduce((s, tx) => s + bedrag(tx), 0))
   const bankIn = round2(credits.reduce((s, tx) => s + bedrag(tx), 0))
   const bankNet = round2(bankOut - bankIn)
   const bankNotCovered = round2(ongedekt.reduce((s, tx) => s + bedrag(tx), 0))
+  const bankRefunds = round2(terug.reduce((s, tx) => s + bedrag(tx), 0))
 
   const hasSplitser = regels.length > 0
-  const myCost = hasSplitser ? round2(splitserShare + bankNotCovered) : bankNet
+  const myCost = hasSplitser ? round2(splitserShare + bankNotCovered - bankRefunds) : bankNet
   const reconcile = round2(bankNet - myCost)
 
   // Per (sub)categorie twee waarheden naast elkaar:
   //   mine  wat het jou kostte — Splitser-aandeel plus de niet-gedekte
-  //         bankregels; telt samen precies op tot `myCost`;
+  //         bankregels min de terugbetalingen; telt samen precies op tot
+  //         `myCost`;
   //   bank  wat er van je rekening ging — álle afschrijvingen van de reis,
   //         ook die een Splitser-regel dekt (die schoot je immers voor).
   // Per dag houden we één bedrag aan: dat is `mine`.
@@ -194,11 +252,9 @@ export function tripCosts({ items = [], transactions = [], from = null, to = nul
     optellenRij(perCategorieMap, tx.category, tx.subcategory, 'mine', bedrag(tx))
     optellen(perDagMap, tx.date, bedrag(tx))
   }
-  if (!hasSplitser) {
-    for (const tx of credits) {
-      optellenRij(perCategorieMap, tx.category, tx.subcategory, 'mine', -bedrag(tx))
-      optellen(perDagMap, tx.date, -bedrag(tx))
-    }
+  for (const tx of (hasSplitser ? terug : credits)) {
+    optellenRij(perCategorieMap, tx.category, tx.subcategory, 'mine', -bedrag(tx))
+    optellen(perDagMap, tx.date, -bedrag(tx))
   }
   for (const tx of debits) {
     optellenRij(perCategorieMap, tx.category, tx.subcategory, 'bank', bedrag(tx))
@@ -220,6 +276,7 @@ export function tripCosts({ items = [], transactions = [], from = null, to = nul
     hasSplitser,
     splitserShare,
     bankNotCovered,
+    bankRefunds,
     myCost,
     bankOut,
     bankIn,
@@ -231,6 +288,10 @@ export function tripCosts({ items = [], transactions = [], from = null, to = nul
     perDay,
     coveredTxIds: [...gedekt],
     uncoveredTxIds: ongedekt.map(tx => tx.id),
+    // Bijschrijvingen die je eigen kosten verlagen (met Splitser); zonder
+    // Splitser telt álles al via bankNet.
+    refundTxIds: hasSplitser ? terug.map(tx => tx.id) : [],
+    settlementTxIds: verrekeningen.map(tx => tx.id),
     openClaimCount: txs.length - meetellend.length,
   }
 }

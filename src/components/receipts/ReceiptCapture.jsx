@@ -40,7 +40,13 @@ function Knop({ icon, title, subtitle, onClick, disabled, tone = 'normal' }) {
  * bestaan) en daarna in één keer opgeslagen en uitgelezen. PDF's gaan
  * rechtstreeks door: die zijn altijd één bon.
  *
- * Props: open, onClose, transactionId?, expectedTotal?, onDone(receiptId)
+ * Meerdere PDF's in één keer worden allemaal uitgelezen, na elkaar. Met
+ * `transactionId` wordt alleen de eerste bon aan die transactie gekoppeld.
+ *
+ * Props: open, onClose, transactionId?, expectedTotal?,
+ *        onDone(receiptId, { extracted, ids, aandacht })
+ *        — receiptId is de eerste nieuwe bon, `aandacht` de eerste die niet
+ *        klopte of mislukte (of null).
  */
 export function ReceiptCapture({ open, onClose, transactionId = null, expectedTotal = null, onDone }) {
   const ai = useAiConfig()
@@ -48,6 +54,7 @@ export function ReceiptCapture({ open, onClose, transactionId = null, expectedTo
   const [stukken, setStukken] = useState([])
   const [bron, setBron] = useState('file')
   const [bezig, setBezig] = useState(null)        // 'opslaan' | 'uitlezen' | null
+  const [voortgang, setVoortgang] = useState(null) // { nr, van } bij meerdere bonnen
   const [fout, setFout] = useState(null)
   const cameraRef = useRef(null)
   const bestandRef = useRef(null)
@@ -56,6 +63,7 @@ export function ReceiptCapture({ open, onClose, transactionId = null, expectedTo
     setStukken(vorige => { vorige.forEach(s => URL.revokeObjectURL(s.url)); return [] })
     setFout(null)
     setBezig(null)
+    setVoortgang(null)
   }
 
   function sluit() {
@@ -96,24 +104,36 @@ export function ReceiptCapture({ open, onClose, transactionId = null, expectedTo
   }
 
   async function naVerwerken(ids) {
-    const id = ids[ids.length - 1]
-    if (id == null) { setBezig(null); return }
+    const lijst = (ids ?? []).filter(id => id != null)
+    if (!lijst.length) { setBezig(null); return }
     if (!heeftSleutel) {
       reset()
-      onDone?.(id, { extracted: false })
+      onDone?.(lijst[0], { extracted: false, ids: lijst, aandacht: null })
       return
     }
     setBezig('uitlezen')
-    try {
-      await extractReceiptById(id)
-      reset()
-      onDone?.(id, { extracted: true })
-    } catch (err) {
-      setBezig(null)
-      setFout(receiptErrorMessage(err))
-      // De bon zelf is bewaard; de viewer toont de foutstatus en "Opnieuw uitlezen".
-      onDone?.(id, { extracted: false })
+    let aandacht = null
+    let eersteFout = null
+    for (let i = 0; i < lijst.length; i++) {
+      setVoortgang(lijst.length > 1 ? { nr: i + 1, van: lijst.length } : null)
+      try {
+        const bon = await extractReceiptById(lijst[i])
+        if (aandacht == null && bon?.status === 'review') aandacht = lijst[i]
+      } catch (err) {
+        // De bon zelf is bewaard; de viewer toont de foutstatus en "Opnieuw uitlezen".
+        eersteFout ??= receiptErrorMessage(err)
+        aandacht ??= lijst[i]
+        if (eersteFout.needsSettings) break   // een sleutelprobleem geldt voor alle bonnen
+      }
     }
+    if (eersteFout) {
+      setBezig(null)
+      setVoortgang(null)
+      setFout(eersteFout)
+    } else {
+      reset()
+    }
+    onDone?.(lijst[0], { extracted: !eersteFout, ids: lijst, aandacht })
   }
 
   async function plak() {
@@ -152,6 +172,7 @@ export function ReceiptCapture({ open, onClose, transactionId = null, expectedTo
           <div className="text-4xl mb-3">{bezig === 'uitlezen' ? '🤖' : '💾'}</div>
           <div className="text-sm font-semibold">
             {bezig === 'uitlezen' ? 'Bon uitlezen…' : 'Bon opslaan…'}
+            {bezig === 'uitlezen' && voortgang && ` (${voortgang.nr} van ${voortgang.van})`}
           </div>
           <div className="text-xs text-muted mt-1">
             {bezig === 'uitlezen' ? 'Dit duurt meestal 3 tot 4 seconden' : 'Foto verkleinen en bewaren'}

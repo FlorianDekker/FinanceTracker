@@ -354,23 +354,32 @@ const goalKey = g => `${String(g.name ?? '').trim().toLowerCase()}|${Number(g.ta
 
 /**
  * Voegt alleen rijen toe die er nog niet zijn (auto-increment tabellen).
- * `idMap` koppelt het id uit de backup aan het id in deze database, zodat
- * verwijzingen (claimBatchId, receiptId) mee kunnen verhuizen.
+ * Telt per sleutel: staan er N rijen met dezelfde sleutel in de backup en M
+ * in de database, dan zijn de eerste min(N, M) dezelfde rijen en komen er
+ * max(0, N − M) bij. Twee echte, identieke transacties in één backup blijven
+ * zo allebei bestaan.
+ * `idMap` koppelt het id uit de backup aan het id in deze database (voor elke
+ * rij, ook de overgeslagen), zodat verwijzingen (claimBatchId, receiptId,
+ * matchedTxIds) mee kunnen verhuizen.
  */
 async function mergeRows(table, rows, keyOf) {
   const existing = await table.toArray()
-  const byKey = new Map(existing.map(r => [keyOf(r), r.id]))
+  const vrij = new Map()               // sleutel → bestaande ids die nog niet gekoppeld zijn
+  for (const r of existing) {
+    const key = keyOf(r)
+    if (!vrij.has(key)) vrij.set(key, [])
+    vrij.get(key).push(r.id)
+  }
   const idMap = new Map()
   const toAdd = []
   const oudeIds = []
   for (const row of rows) {
-    const key = keyOf(row)
-    if (byKey.has(key)) {
-      const bestaand = byKey.get(key)
+    const kandidaten = vrij.get(keyOf(row))
+    if (kandidaten?.length) {
+      const bestaand = kandidaten.shift()
       if (row.id != null && bestaand != null) idMap.set(row.id, bestaand)
       continue
     }
-    byKey.set(key, null)               // gereserveerd: dubbele rijen binnen de backup zelf
     toAdd.push(withoutId(row))
     oudeIds.push(row.id ?? null)
   }
@@ -507,6 +516,10 @@ export async function restoreBackup(input, { mode = 'merge' } = {}) {
         ...item,
         tripId: tripIdMap.get(item.tripId) ?? null,
         matchedTxIds: item.matchedTxIds.map(id => txMerge.idMap.get(id)).filter(id => id != null),
+        // Handmatig afgewezen koppelingen verhuizen mee naar de hernummerde transacties.
+        ...(Array.isArray(item.rejectedTxIds)
+          ? { rejectedTxIds: item.rejectedTxIds.map(id => txMerge.idMap.get(id)).filter(id => id != null) }
+          : {}),
       }))
       .filter(item => item.tripId != null)
     const tripItemMerge = await mergeRows(db.tripItems, incomingTripItems, tripItemKey)

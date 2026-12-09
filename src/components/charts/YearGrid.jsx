@@ -7,8 +7,8 @@ import { MONTHS, MONTHS_LONG } from '../../constants/categories'
 import { useCategories } from '../../hooks/useCategories'
 import { db } from '../../db/db'
 import { countsInTotals } from '../../utils/claims'
+import { useToday } from '../../hooks/useToday'
 
-const now = new Date()
 
 function heatColor(net, budget) {
   if (net < 0) return { bg: '#EFF6FF', text: '#3B82F6' } // net profit
@@ -26,11 +26,12 @@ export function YearGrid({ year }) {
   // Jaaroverzicht: gearchiveerde categorieen moeten zichtbaar blijven.
   const { allCategories } = useCategories()
   const [selected, setSelected] = useState(null) // { cat, month (0-indexed) }
+  const today = useToday()
 
   if (!data) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
   const { matrix, monthTotals } = data
-  const currentMonth = year === now.getFullYear() ? now.getMonth() : 11
+  const currentMonth = year === today.year ? today.month - 1 : 11
   const expenseCats = allCategories.filter(c => c.type === 'expense')
   const budgetMap = Object.fromEntries(allCategories.map(c => [c.key, c.budget]))
   const visibleMonths = MONTHS.slice(0, currentMonth + 1)

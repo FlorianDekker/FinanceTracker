@@ -1,20 +1,21 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
-import { isCountedExpense } from '../../utils/claims'
+import { isSpending, spendingAmount } from '../../utils/spending'
 import { euro } from '../../utils/formatters'
 import { useCategories } from '../../hooks/useCategories'
 import { StatCard } from '../ui/StatCard'
 
 export function DetailChart({ year, month }) {
   // Kan een maand uit het verleden tonen: gearchiveerde categorieen meenemen.
-  const { allCategories, colors } = useCategories()
+  const { allCategories, colors, catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
   const prefix = `${year}-${String(month).padStart(2, '0')}`
 
   const txs = useLiveQuery(
     () => db.transactions.where('date').startsWith(prefix)
-      .filter(t => isCountedExpense(t) && t.category !== 'bankoverschrijving')
+      .filter(t => isSpending(t, catMap, transferKey))
       .toArray(),
-    [prefix]
+    [prefix, catMap, transferKey]
   )
 
   if (!txs) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
@@ -23,9 +24,10 @@ export function DetailChart({ year, month }) {
   const catTotals = new Map()
   const subTotals = new Map()
   for (const tx of txs) {
-    catTotals.set(tx.category, (catTotals.get(tx.category) ?? 0) + tx.amount)
+    const bedrag = spendingAmount(tx, catMap, transferKey)   // retour = negatief
+    catTotals.set(tx.category, (catTotals.get(tx.category) ?? 0) + bedrag)
     const subKey = `${tx.category}|${tx.subcategory || '_none'}`
-    subTotals.set(subKey, (subTotals.get(subKey) ?? 0) + tx.amount)
+    subTotals.set(subKey, (subTotals.get(subKey) ?? 0) + bedrag)
   }
 
   const expenseCats = allCategories

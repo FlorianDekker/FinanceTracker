@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "node tests/unit/run-all.mjs",
+    "check:repo": "node tests/check-repo.mjs",
     "test:receipts": "node --import ./tests/unit/register.mjs tests/receipts/run-extract.mjs",
     "test:e2e": "node tests/e2e/run.mjs",
     "test:e2e:beheer": "node tests/e2e/run.mjs --scenario=beheer",
@@ -17,7 +18,7 @@
     "test:e2e:import": "node tests/e2e/run.mjs --scenario=import",
     "test:e2e:demo": "node tests/e2e/run.mjs --scenario=demo",
     "test:e2e:receipts": "node tests/e2e/run.mjs --scenario=bon",
-    "deploy": "npm run build && gh-pages -d dist"
+    "deploy": "npm run lint && npm test && npm run check:repo && npm run build && gh-pages -d dist"
   },
   "homepage": "https://floriandekker.github.io/FinanceTracker",
   "dependencies": {
@@ -28,7 +29,7 @@
     "react": "^19.2.4",
     "react-chartjs-2": "^5.3.1",
     "react-dom": "^19.2.4",
-    "react-router-dom": "^7.13.2",
+    "react-router-dom": "^7.18.7",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {

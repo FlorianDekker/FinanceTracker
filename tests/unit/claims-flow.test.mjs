@@ -538,5 +538,183 @@ await t('twee ingediende batches samenvoegen en met één betaling afsluiten', a
   await assert.rejects(() => CL.mergeClaimBatches(a, [b]), /ingediende/)
 })
 
+/* ---------------- verwacht totaal blijft actueel ---------------- */
+
+const TX = await import(`${SRC}/hooks/useTransactions.js`)
+const bij = (amount, date, note = 'Werkgever declaraties', extra = {}) => ({
+  date, amount, type: 'credit', category: 'salaris', subcategory: '', note,
+  claimStatus: null, claimBatchId: null, ...extra,
+})
+
+await t('heropenen na "Later" rekent het verwachte totaal opnieuw uit (scenario A)', async () => {
+  const [a, b] = await db.transactions.bulkAdd([
+    claim('Trein Arnhem', 60, '2026-10-01'),
+    claim('Hotel Arnhem', 40, '2026-10-01'),
+  ], { allKeys: true })
+  const batchId = await CL.submitClaimBatch({ name: 'Later-test', transactionIds: [a, b] })
+  assert.equal((await db.claimBatches.get(batchId)).expectedTotal, 100)
+  const p1 = await db.transactions.add(bij(60, '2026-10-20'))
+  await CL.closeBatchWithPayout({ batchId, transactionId: p1, deferred: [await db.transactions.get(b)] })
+  assert.equal(C.claimStatusOf(await db.transactions.get(b)), 'open', 'B is terug naar Open')
+
+  await CL.reopenClaimBatch(batchId)
+  const batch = await db.claimBatches.get(batchId)
+  assert.equal(batch.expectedTotal, 60, 'alleen A zit nog in de batch')
+  const items = await CL.batchItemsQuery(batchId)
+  assert.equal(C.batchExpectedTotal(items), 60)
+  // Dezelfde €60 sluit hem nu exact af (in LinkPayoutSheet: "Afsluiten", geen verschil).
+  assert.equal(C.amountsMatch(60, batch.expectedTotal), true)
+  const res = await CL.closeBatchWithPayout({ batchId, transactionId: p1 })
+  assert.deepEqual(res, { paid: 1, rejected: 0, deferred: 0 })
+})
+
+await t('verwijderen, herstellen en een bedragwijziging houden het totaal bij (scenario B)', async () => {
+  const [a, b] = await db.transactions.bulkAdd([
+    claim('Parkeren Breda', 25, '2026-10-02'),
+    claim('Lunch Breda', 15, '2026-10-02'),
+  ], { allKeys: true })
+  const batchId = await CL.submitClaimBatch({ name: 'Verwijder-test', transactionIds: [a, b] })
+  assert.equal((await db.claimBatches.get(batchId)).expectedTotal, 40)
+
+  const weg = await TX.deleteTransaction(b)
+  assert.equal((await db.claimBatches.get(batchId)).expectedTotal, 25, 'verwijderd item telt niet meer mee')
+  await TX.restoreTransaction(weg)
+  assert.equal((await db.claimBatches.get(batchId)).expectedTotal, 40, 'undo zet het totaal terug')
+
+  const weg2 = await TX.bulkDeleteTransactions([a])
+  assert.equal((await db.claimBatches.get(batchId)).expectedTotal, 15)
+  await TX.restoreTransactions(weg2)
+
+  // Zoals TransactionForm na opslaan van een ander bedrag.
+  await TX.updateTransaction(a, { amount: 27.5 })
+  await CL.refreshBatchTotals([batchId])
+  assert.equal((await db.claimBatches.get(batchId)).expectedTotal, 42.5)
+})
+
+/* ---------------- deeldeclaratie weghalen: echt vs. synthetisch ---------------- */
+
+await t('isSyntheticPartialClaim: vlag wint, anders bankvelden (balance/account) = echt', () => {
+  const deel = { type: 'credit', claimStatus: 'open' }
+  assert.equal(C.isSyntheticPartialClaim({ ...deel, synthetic: true, balance: 10 }), true)
+  assert.equal(C.isSyntheticPartialClaim({ ...deel, synthetic: false }), false)
+  assert.equal(C.isSyntheticPartialClaim({ ...deel, balance: 1234.5, importedAt: 1 }), false, 'saldo = bankimport')
+  assert.equal(C.isSyntheticPartialClaim({ ...deel, account: 'NL01BANK0123456789' }), false)
+  assert.equal(C.isSyntheticPartialClaim({ ...deel, importedAt: 1 }), true, 'importedAt alleen zegt niets (addTransaction zet hem ook)')
+  assert.equal(C.isSyntheticPartialClaim({ type: 'debit', claimStatus: 'open' }), false, 'geen deeldeclaratie')
+})
+
+await t('toch geen declaratie op een echte bankregel haalt alleen de markering weg', async () => {
+  const id = await db.transactions.add({
+    date: '2026-10-05', amount: 12, type: 'credit', category: 'reiskosten', subcategory: '',
+    note: 'NS terugbetaling', balance: 812.4, account: 'NL01BANK0123456789', importedAt: 1,
+    claimStatus: 'open', claimBatchId: null,
+  })
+  const { deleted } = await CL.discardClaim(await db.transactions.get(id))
+  assert.equal(deleted, null)
+  const na = await db.transactions.get(id)
+  assert.ok(na, 'de bankregel bestaat nog')
+  assert.equal(C.claimStatusOf(na), null)
+  assert.equal(na.amount, 12)
+})
+
+await t('een synthetische deeldeclaratie verdwijnt via deleteTransaction: bon los, undo mogelijk', async () => {
+  const id = await db.transactions.add({
+    date: '2026-10-31', amount: 9, type: 'credit', category: 'reiskosten', subcategory: '',
+    note: 'Reiskosten werk oktober 2026', synthetic: true, importedAt: 1,
+    claimStatus: 'open', claimBatchId: null,
+  })
+  const bonId = await db.receipts.add({ transactionId: id, status: 'linked', extractedAt: 1, validation: { ok: true }, date: '2026-10-31' })
+  await db.transactions.update(id, { receiptId: bonId })
+
+  const { deleted } = await CL.discardClaim(await db.transactions.get(id))
+  assert.equal(await db.transactions.get(id), undefined, 'de synthetische rij is weg')
+  const bon = await db.receipts.get(bonId)
+  assert.equal(bon.transactionId, null, 'de bon is losgemaakt')
+  assert.equal(bon.status, 'extracted')
+  assert.equal(deleted?.id, id, 'de rij komt terug voor de undo-toast')
+  await TX.restoreTransaction(deleted)
+  assert.ok(await db.transactions.get(id), 'undo zet hem terug')
+  assert.equal((await db.receipts.get(bonId)).transactionId, id)
+})
+
+/* ---------------- ontbinden en loskoppelen van een uitbetaling ---------------- */
+
+await t('ontbinden maakt een al gekoppelde uitbetaling weer een gewone bijschrijving', async () => {
+  const [a] = await db.transactions.bulkAdd([claim('Taxi Den Bosch', 22, '2026-10-06')], { allKeys: true })
+  const batchId = await CL.submitClaimBatch({ name: 'Ontbind-test', transactionIds: [a] })
+  const p = await db.transactions.add(bij(22, '2026-10-21'))
+  await CL.attachPayoutToBatch({ batchId, transactionId: p })
+  assert.equal(C.claimStatusOf(await db.transactions.get(p)), 'payout')
+
+  await CL.dissolveClaimBatch(batchId)
+  const payout = await db.transactions.get(p)
+  assert.equal(C.claimStatusOf(payout), null, 'geen payout naar een verdwenen batch')
+  assert.equal(payout.claimBatchId, null)
+  assert.equal(C.isCountedIncome(payout), true, 'telt weer als bijschrijving')
+})
+
+await t('detachPayout: bij een afgehandelde batch = heropenen; een verweesde payout wordt los', async () => {
+  const [a] = await db.transactions.bulkAdd([claim('Trein Zwolle 2', 31, '2026-10-07')], { allKeys: true })
+  const batchId = await CL.submitClaimBatch({ name: 'Loskoppel-test', transactionIds: [a] })
+  const p = await db.transactions.add(bij(31, '2026-10-22'))
+  await CL.closeBatchWithPayout({ batchId, transactionId: p })
+  await CL.detachPayout(p)
+  assert.equal(C.claimStatusOf(await db.transactions.get(p)), null)
+  assert.equal((await db.claimBatches.get(batchId)).status, 'submitted', 'de batch wacht weer op betaling')
+  assert.equal(C.claimStatusOf(await db.transactions.get(a)), 'submitted')
+
+  // Een payout die (van vóór deze fix) naar een niet-bestaande batch wijst.
+  const wees = await db.transactions.add(bij(50, '2026-10-23', 'Oude uitbetaling', { claimStatus: 'payout', claimBatchId: 99999 }))
+  await CL.detachPayout(wees)
+  const los = await db.transactions.get(wees)
+  assert.equal(C.claimStatusOf(los), null)
+  assert.equal(los.claimBatchId, null)
+})
+
+/* ---------------- guards bij koppelen ---------------- */
+
+await t('closeBatchWithPayout en attachPayoutToBatch weigeren wat niet klopt', async () => {
+  const [a] = await db.transactions.bulkAdd([claim('Hotel Maastricht', 90, '2026-10-08')], { allKeys: true })
+  const batchId = await CL.submitClaimBatch({ name: 'Guard-test', transactionIds: [a] })
+  const afschrijving = await db.transactions.add(claim('Gewone uitgave', 90, '2026-10-24'))
+  await db.transactions.update(afschrijving, { claimStatus: null })
+  await assert.rejects(() => CL.closeBatchWithPayout({ batchId, transactionId: afschrijving }), /bijschrijving/)
+  await assert.rejects(() => CL.attachPayoutToBatch({ batchId, transactionId: afschrijving }), /bijschrijving/)
+  const deel = await db.transactions.add({ ...bij(90, '2026-10-24'), category: 'reiskosten', claimStatus: 'open' })
+  await assert.rejects(() => CL.closeBatchWithPayout({ batchId, transactionId: deel }), /declaratie/)
+
+  // Eerste uitbetaling koppelen, dan een tweede: geweigerd tenzij bewust vervangen.
+  const p1 = await db.transactions.add(bij(45, '2026-10-25', 'Eerste helft'))
+  const p2 = await db.transactions.add(bij(90, '2026-10-26', 'Volledige betaling'))
+  await CL.attachPayoutToBatch({ batchId, transactionId: p1 })
+  await assert.rejects(() => CL.closeBatchWithPayout({ batchId, transactionId: p2 }), /al een uitbetaling/)
+  await assert.rejects(() => CL.attachPayoutToBatch({ batchId, transactionId: p2 }), /al een uitbetaling/)
+  assert.equal(C.claimStatusOf(await db.transactions.get(p2)), null, 'niets geschreven')
+
+  await CL.closeBatchWithPayout({ batchId, transactionId: p2, replacePayout: true })
+  assert.equal(C.claimStatusOf(await db.transactions.get(p1)), null, 'de oude uitbetaling telt weer als inkomen')
+  assert.equal(C.isCountedIncome(await db.transactions.get(p1)), true)
+  const batch = await db.claimBatches.get(batchId)
+  assert.equal(batch.paidTransactionId, p2)
+
+  // Afgehandeld: geen nieuwe koppeling meer; en p2 hoort al bij deze batch.
+  const p3 = await db.transactions.add(bij(90, '2026-10-27'))
+  await assert.rejects(() => CL.closeBatchWithPayout({ batchId, transactionId: p3, replacePayout: true }), /al afgehandeld/)
+  const [b] = await db.transactions.bulkAdd([claim('Diner Maastricht', 90, '2026-10-09')], { allKeys: true })
+  const batch2 = await CL.submitClaimBatch({ name: 'Guard-test 2', transactionIds: [b] })
+  await assert.rejects(() => CL.closeBatchWithPayout({ batchId: batch2, transactionId: p2 }), /andere batch/)
+})
+
+await t('paidAt is de datum van de bijschrijving, niet het moment van afronden', async () => {
+  const [a] = await db.transactions.bulkAdd([claim('Trein Leiden', 18, '2026-09-01')], { allKeys: true })
+  const batchId = await CL.submitClaimBatch({ name: 'PaidAt-test', transactionIds: [a] })
+  const p = await db.transactions.add(bij(18, '2026-09-11'))
+  await CL.closeBatchWithPayout({ batchId, transactionId: p })
+  const batch = await db.claimBatches.get(batchId)
+  assert.equal(batch.paidAt, new Date(2026, 8, 11).getTime())
+  const tx = await db.transactions.get(a)
+  assert.equal(C.averageLeadDays([tx], [batch]), 10, '1 → 11 september')
+})
+
 console.log(`\n${pass} ok, ${fail} fout`)
 process.exit(fail ? 1 : 0)

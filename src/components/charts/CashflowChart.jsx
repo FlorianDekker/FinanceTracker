@@ -16,23 +16,22 @@ import { MONTHS, MONTHS_LONG } from '../../constants/categories'
 import { monthRate, periodSavings, pct } from '../../utils/savings'
 import { useCategories } from '../../hooks/useCategories'
 import { db } from '../../db/db'
-import { countsInTotals } from '../../utils/claims'
+import { txKind, isInvestment } from '../../utils/spending'
+import { useToday } from '../../hooks/useToday'
 import { StatCard } from '../ui/StatCard'
 
 ChartJS.register(BarElement, LinearScale, CategoryScale, Tooltip)
 
-const EARNED_INCOME_KEYWORDS = ['salaris', 'salary', 'loon', 'overige_kosten']
-
 export function CashflowChart() {
   const data = useCashflowData()
   const [selected, setSelected] = useState(null) // { monthData, mode: 'income'|'expenses' }
+  const today = useToday()
 
   if (!data.length) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
-  // Jaarpercentage = totaal gespaard ÷ totaal inkomen over de maanden mét
-  // inkomen. Een maand waarin het salaris nog niet binnen is telt dus niet
-  // als 0% mee (zie utils/savings.js).
-  const jaar = periodSavings(data)
+  // Jaarpercentage = totaal gespaard ÷ totaal inkomen. Alleen de lopende
+  // maand zonder salaris telt nog niet mee (zie utils/savings.js).
+  const jaar = periodSavings(data, { lopend: today.iso.slice(0, 7) })
   const yearPct = pct(jaar.rate) ?? 0
 
   const current = data[data.length - 1]
@@ -166,7 +165,7 @@ export function CashflowChart() {
             {euro(jaar.expenses)} uitgaven
           </span>
           <span className="text-[10px]" style={{ color: 'var(--color-muted)' }}>
-            {new Date().getFullYear()} · {jaar.months} mnd met inkomen
+            {today.year} · {jaar.monthsWithIncome} mnd met inkomen
           </span>
           <span className="text-[11px] tabular-nums" style={{ color: 'var(--color-muted)' }}>
             {euro(jaar.income)} inkomen
@@ -199,32 +198,23 @@ export function CashflowChart() {
 }
 
 function CashflowSheet({ monthData, mode, onClose }) {
-  const { catMap } = useCategories()
+  const { catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
   const { year, month } = monthData
   const prefix = `${year}-${String(month).padStart(2, '0')}`
 
+  // Precies wat de balk telt (cashflowPerMonth): inkomen, of uitgaven plus
+  // retouren zonder overboekingen en zonder beleggen (dat telt als gespaard).
   const txs = useLiveQuery(async () => {
-    const all = await db.transactions.where('date').startsWith(prefix).filter(countsInTotals).toArray()
-    if (mode === 'income') {
-      return all
-        .filter(tx => {
-          if (tx.category === 'bankoverschrijving' || tx.category === 'voorschot') return false
-          if (tx.type !== 'credit') return false
-          const cat = (tx.category ?? '').toLowerCase()
-          return EARNED_INCOME_KEYWORDS.some(kw => cat.includes(kw))
-        })
-        .sort((a, b) => b.amount - a.amount)
-    } else {
-      return all
-        .filter(tx => {
-          if (tx.category === 'bankoverschrijving' || tx.category === 'voorschot') return false
-          const catType = catMap[tx.category]?.type
-          if (tx.type === 'debit') return true
-          return tx.type === 'credit' && catType === 'expense'
-        })
-        .sort((a, b) => b.amount - a.amount)
-    }
-  }, [prefix, mode, catMap])
+    const all = await db.transactions.where('date').startsWith(prefix).toArray()
+    return all
+      .filter(tx => {
+        const kind = txKind(tx, catMap, transferKey)
+        if (mode === 'income') return kind === 'income'
+        return (kind === 'expense' || kind === 'refund') && !isInvestment(tx, catMap, transferKey)
+      })
+      .sort((a, b) => b.amount - a.amount)
+  }, [prefix, mode, catMap, transferKey])
 
   const isIncome = mode === 'income'
   const debits = txs?.filter(t => t.type === 'debit') ?? []

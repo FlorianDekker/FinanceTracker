@@ -1,0 +1,51 @@
+name: Risico
+
+# Zet op elke pull request een label met het risiconiveau uit REVIEW.md:
+#   risico: hoog    review door Claude, daarna zelf uitproberen op de telefoon voor de deploy
+#   risico: middel  review door Claude
+#   risico: laag    geen review; de tests volstaan
+# Ook op een concept: de review zelf start pas als de pull request klaar is voor review.
+# Dit kost geen Claude-verbruik; het is alleen een vergelijking van paden.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: risico-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Label zetten
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          # De labels bestaan niet vanzelf; aanmaken faalt onschuldig als ze er al zijn.
+          gh label create "risico: hoog" --repo "$REPO" --color B60205 --description "Review door Claude, daarna zelf uitproberen" 2>/dev/null || true
+          gh label create "risico: middel" --repo "$REPO" --color FBCA04 --description "Review door Claude" 2>/dev/null || true
+          gh label create "risico: laag" --repo "$REPO" --color 0E8A16 --description "Geen review; de tests volstaan" 2>/dev/null || true
+          gh label create "review-opnieuw" --repo "$REPO" --color 5319E7 --description "Zet dit label om Claude opnieuw te laten reviewen" 2>/dev/null || true
+
+          niveau=$(gh pr diff "$PR" --repo "$REPO" --name-only | bash .github/risico.sh)
+          echo "Risico: $niveau"
+          for n in hoog middel laag; do
+            if [ "$n" = "$niveau" ]; then
+              gh pr edit "$PR" --repo "$REPO" --add-label "risico: $n"
+            else
+              gh pr edit "$PR" --repo "$REPO" --remove-label "risico: $n" || true
+            fi
+          done

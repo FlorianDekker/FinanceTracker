@@ -107,7 +107,7 @@ export async function parseBankFile(file) {
   const name = file?.name ?? ''
   if (/\.(xls|xlsx)$/i.test(name)) {
     const buffer = await file.arrayBuffer()
-    const transactions = parseABNExcelBuffer(buffer)
+    const transactions = await parseABNExcelBuffer(buffer)
     return {
       bank: 'abn',
       transactions,

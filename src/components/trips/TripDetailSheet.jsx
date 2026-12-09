@@ -20,8 +20,9 @@ import {
   useTrips,
   DEFAULT_SPLITSER_NAME,
   setTripItemNoBank,
+  setTripTxRole,
 } from '../../hooks/useTrips'
-import { matchedIdsOf, matchGroup, tripCosts } from '../../utils/trips/costs'
+import { TRIP_ROLE_REFUND, TRIP_ROLE_SETTLEMENT, isTripRefund, isTripSettlement, matchedIdsOf, matchGroup, tripCosts } from '../../utils/trips/costs'
 import { findTripCategory, needsTripCategory, subLabelOf } from '../../utils/trips/subcategory'
 import { tripIcon } from '../../utils/trips/country'
 import { euro, euroParts, fmtDate } from '../../utils/formatters'
@@ -35,8 +36,9 @@ const TABS = [
 /**
  * Eén vakantie van dichtbij: wat kostte hij jou, waar ging het heen, en welke
  * regels zitten erachter. "Regels" mengt de Splitser-regels met de bankregels
- * die géén Splitser-regel dekt — samen zijn dat precies je kosten. "Bank" toont
- * gewoon alles wat aan deze reis hangt.
+ * die géén Splitser-regel dekt en de terugbetalingen — samen zijn dat precies
+ * je kosten. "Bank" toont gewoon alles wat aan deze reis hangt; daar zet je
+ * een banktransactie op "verrekening" (met een reisgenoot, zie tripCosts).
  */
 export function TripDetailSheet({ tripId, onClose }) {
   const { catMap, allCategories } = useCategories()
@@ -49,8 +51,8 @@ export function TripDetailSheet({ tripId, onClose }) {
   const alleTrips = useTrips()
   const tripNamen = Object.fromEntries((alleTrips ?? []).map(t => [t.id, t.name]))
 
-  // Bij openen: Splitser-regels die jij betaalde alsnog aan bankregels
-  // koppelen — ook aan betalingen die pas later zijn geïmporteerd.
+  // Bij openen: Splitser-regels die jij betaalde alsnog aan bankregels van
+  // deze reis koppelen — ook aan betalingen die later aan de reis zijn gehangen.
   useEffect(() => { autoMatchTripItems(tripId).catch(() => {}) }, [tripId])
 
   const [tab, setTab] = useState('regels')
@@ -74,12 +76,14 @@ export function TripDetailSheet({ tripId, onClose }) {
 
   const regels = useMemo(() => {
     const ongedekt = new Set(costs.uncoveredTxIds)
+    const terug = new Set(costs.refundTxIds)
     const uit = [
       ...(items ?? []).map(i => ({ soort: 'splitser', sleutel: `i${i.id}`, date: i.date, item: i })),
-      ...(txs ?? []).filter(tx => ongedekt.has(tx.id)).map(tx => ({ soort: 'bank', sleutel: `t${tx.id}`, date: tx.date, tx })),
+      ...(txs ?? []).filter(tx => ongedekt.has(tx.id) || terug.has(tx.id))
+        .map(tx => ({ soort: 'bank', sleutel: `t${tx.id}`, date: tx.date, tx })),
     ]
     return uit.sort((a, b) => String(b.date).localeCompare(String(a.date)))
-  }, [items, txs, costs.uncoveredTxIds])
+  }, [items, txs, costs.uncoveredTxIds, costs.refundTxIds])
 
   if (!trip) return null
 
@@ -92,6 +96,13 @@ export function TripDetailSheet({ tripId, onClose }) {
       : catMap[category]?.label ?? category
   )
   const teDoen = (txs ?? []).filter(tx => needsTripCategory(tx, vakantieCat?.key)).length
+  const terugbetalingen = costs.refundTxIds.length
+  // Afschrijving: wel/geen verrekening. Bijschrijving: wel/geen terugbetaling
+  // van een winkel (zonder rol is een bijschrijving een verrekening).
+  const wisselRol = tx => (tx.type === 'credit'
+    ? setTripTxRole(tx.id, isTripRefund(tx) ? null : TRIP_ROLE_REFUND)
+    : setTripTxRole(tx.id, isTripSettlement(tx) ? null : TRIP_ROLE_SETTLEMENT))
+  const rolAan = tx => (tx.type === 'credit' ? isTripRefund(tx) : isTripSettlement(tx))
 
   async function zetOpVakantie() {
     if (!window.confirm(
@@ -172,6 +183,12 @@ export function TripDetailSheet({ tripId, onClose }) {
               {costs.reconcile > 0
                 ? `Via de bank ging ${euro(costs.reconcile)} méér af dan je eigen deel. Dat is wat je voorschoot en (nog) niet terugkreeg — of een verrekening die nog niet gekoppeld is.`
                 : `Via de bank ging ${euro(-costs.reconcile)} minder af dan je eigen deel. Dat klopt als een reisgenoot voorschoot en jij contant of buiten deze rekening terugbetaalde — of je eigen pinbetalingen zijn nog niet aan deze vakantie gekoppeld.`}
+            </p>
+          )}
+          {costs.hasSplitser && terugbetalingen > 0 && (
+            <p className="text-[11px] text-muted mt-1 px-1">
+              ↩ {terugbetalingen} {terugbetalingen === 1 ? 'bijschrijving telt als terugbetaling en verlaagt' : 'bijschrijvingen tellen als terugbetaling en verlagen'} je
+              kosten ({euro(costs.bankRefunds)}). Was het toch geld van een reisgenoot? Zet ↩ terugbetaling dan bij Bank weer uit.
             </p>
           )}
           {costs.openClaimCount > 0 && (
@@ -260,8 +277,9 @@ export function TripDetailSheet({ tripId, onClose }) {
                     icoon={catMap[r.tx.category]?.icon ?? '💸'}
                     label={r.tx.note || catMap[r.tx.category]?.label || r.tx.category}
                     meta={`${fmtDate(r.tx.date)} · ${vakLabel(r.tx.category, r.tx.subcategory)}`}
-                    badge="bank"
+                    badge={r.tx.type === 'credit' ? 'terug' : 'bank'}
                     amount={r.tx.amount}
+                    sign={r.tx.type === 'credit' ? '-' : ''}
                     onClick={() => setEditTx(r.tx)}
                   />
                 )))}
@@ -286,13 +304,32 @@ export function TripDetailSheet({ tripId, onClose }) {
                     meta={`${fmtDate(tx.date)} · ${vakLabel(tx.category, tx.subcategory)}`}
                     badge={
                       isOpenClaim(tx) ? 'declaratie'
-                      : tx.type === 'credit' ? 'verrekening'
                       : gedekt.has(tx.id) ? 'via Splitser'
+                      : isTripRefund(tx) ? 'terugbetaling'
+                      : costs.hasSplitser && isTripSettlement(tx) ? 'verrekening'
                       : null
                     }
                     amount={tx.amount}
                     sign={tx.type === 'credit' ? '+' : ''}
-                    gedimd={isOpenClaim(tx) || gedekt.has(tx.id)}
+                    gedimd={isOpenClaim(tx) || gedekt.has(tx.id) || (costs.hasSplitser && isTripSettlement(tx))}
+                    // Verrekening met een reisgenoot (beide richtingen): telt niet
+                    // als eigen kosten, wel in de afstemming met Splitser.
+                    trailing={costs.hasSplitser && !isOpenClaim(tx) && !gedekt.has(tx.id) && (
+                      <button
+                        onClick={() => wisselRol(tx)}
+                        role="switch"
+                        aria-checked={rolAan(tx)}
+                        className="rounded-full px-2 py-1 text-[10px] font-semibold shrink-0"
+                        style={rolAan(tx)
+                          ? { background: 'var(--color-accent-dim)', color: 'var(--color-accent)' }
+                          : { background: 'var(--color-surface-2)', color: 'var(--color-muted)' }}
+                        title={tx.type === 'credit'
+                          ? 'Terugbetaling van een winkel of hotel: verlaagt je eigen kosten'
+                          : 'Verrekening met een reisgenoot: telt niet als eigen kosten'}
+                      >
+                        {tx.type === 'credit' ? '↩ terugbetaling' : '⇄ verrekening'}
+                      </button>
+                    )}
                     onClick={() => setEditTx(tx)}
                   />
                 ))}

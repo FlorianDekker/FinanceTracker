@@ -3,7 +3,7 @@ import { db } from '../db/db'
 import { addSub } from './useCategories'
 import { clusterTrips, shiftDate, suggestTripTransactions, filterIgnored, ignoreEntriesFor } from '../utils/trips/suggest'
 import { diffSplitserRows, round2, shareOf } from '../utils/trips/splitser'
-import { matchedIdsOf, suggestMatches, tripCosts } from '../utils/trips/costs'
+import { TRIP_ROLE_REFUND, TRIP_ROLE_SETTLEMENT, matchedIdsOf, rejectedIdsOf, suggestMatches, tripCosts } from '../utils/trips/costs'
 import { findTripCategory, guessTripSub, needsTripCategory, tripSubKey, TRIP_SUBS } from '../utils/trips/subcategory'
 import { recordEvent } from '../utils/merchantLearning'
 
@@ -186,7 +186,7 @@ function schoonTrip(input = {}) {
 export async function createTrip(input = {}) {
   const rij = { ...schoonTrip(input), createdAt: Date.now(), splitser: null }
   let id
-  await db.transaction('rw', db.trips, db.transactions, async () => {
+  await db.transaction('rw', db.trips, db.transactions, db.tripItems, async () => {
     id = await db.trips.add(rij)
     await koppel(id, input.transactionIds ?? [])
   })
@@ -197,7 +197,7 @@ export async function updateTrip(tripId, patch = {}) {
   const bestaand = await db.trips.get(tripId)
   if (!bestaand) throw new Error('Deze vakantie bestaat niet meer.')
   const volgende = { ...bestaand, ...schoonTrip({ ...bestaand, ...patch }) }
-  await db.transaction('rw', db.trips, db.transactions, async () => {
+  await db.transaction('rw', db.trips, db.transactions, db.tripItems, async () => {
     await db.trips.put({ ...volgende, id: tripId })
     if (Array.isArray(patch.transactionIds)) await koppel(tripId, patch.transactionIds)
   })
@@ -214,20 +214,89 @@ export async function deleteTrip(tripId) {
 
 /** Zet precies deze transacties op de vakantie; de rest laat hem los. */
 export async function setTripTransactions(tripId, ids) {
-  await db.transaction('rw', db.transactions, () => koppel(tripId, ids))
+  await db.transaction('rw', db.transactions, db.tripItems, () => koppel(tripId, ids))
   // Nieuwe bankregels kunnen Splitser-regels dekken die nog los stonden.
   await autoMatchTripItems(tripId)
 }
 
-// Binnen een lopende Dexie-transactie: verschil bepalen en alleen dat schrijven.
+// Binnen een lopende Dexie-transactie (met `transactions` en `tripItems`):
+// verschil bepalen en alleen dat schrijven. Wat de vakantie verlaat, verdwijnt
+// ook uit de koppelingen van zijn Splitser-regels; wat uit een andere vakantie
+// hierheen verhuist, verdwijnt uit de regels van die andere vakantie.
 async function koppel(tripId, ids) {
   const gewenst = new Set((ids ?? []).filter(id => id != null))
   const huidig = await db.transactions.where('tripId').equals(tripId).toArray()
   const losmaken = huidig.filter(tx => !gewenst.has(tx.id)).map(tx => tx.id)
   const bestaand = new Set(huidig.map(tx => tx.id))
   const vastmaken = [...gewenst].filter(id => !bestaand.has(id))
-  if (losmaken.length) await db.transactions.where('id').anyOf(losmaken).modify({ tripId: null })
-  if (vastmaken.length) await db.transactions.where('id').anyOf(vastmaken).modify({ tripId })
+  if (losmaken.length) {
+    await db.transactions.where('id').anyOf(losmaken).modify({ tripId: null, tripRole: null })
+    await forgetTripItemLinks(losmaken)
+  }
+  if (vastmaken.length) {
+    await db.transactions.where('id').anyOf(vastmaken).modify({ tripId, tripRole: null })
+    await forgetTripItemLinks(vastmaken, { exceptTripId: tripId })
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Verwijzingen vanuit Splitser-regels naar banktransacties             *
+ * ------------------------------------------------------------------ */
+
+/**
+ * Haalt deze transactie-id's uit `matchedTxIds` van alle Splitser-regels
+ * (behalve die van `exceptTripId`): de transactie is verwijderd of hoort niet
+ * meer bij die vakantie. Binnen een lopende Dexie-transactie met `tripItems`.
+ *
+ * @returns {Promise<Map<number, number[]>>} txId -> de regels waar hij aan hing
+ *          (voor een undo via `restoreTripItemLinks`)
+ */
+export async function forgetTripItemLinks(txIds, { exceptTripId = null } = {}) {
+  const weg = new Set((txIds ?? []).filter(id => id != null))
+  const uit = new Map()
+  if (!weg.size) return uit
+  const regels = await db.tripItems
+    .filter(i => i.tripId !== exceptTripId && matchedIdsOf(i).some(id => weg.has(id)))
+    .toArray()
+  for (const regel of regels) {
+    const ids = matchedIdsOf(regel)
+    for (const id of ids) {
+      if (!weg.has(id)) continue
+      if (!uit.has(id)) uit.set(id, [])
+      uit.get(id).push(regel.id)
+    }
+    await db.tripItems.update(regel.id, { matchedTxIds: ids.filter(id => !weg.has(id)) })
+  }
+  return uit
+}
+
+/**
+ * Zet koppelingen terug die `forgetTripItemLinks` weghaalde (undo van een
+ * verwijdering). Regels die inmiddels weg zijn slaan we over.
+ * @param links [{ txId, itemIds }]
+ */
+export async function restoreTripItemLinks(links) {
+  for (const { txId, itemIds } of links ?? []) {
+    if (txId == null) continue
+    for (const itemId of itemIds ?? []) {
+      const regel = await db.tripItems.get(itemId)
+      if (!regel) continue
+      const ids = matchedIdsOf(regel)
+      if (!ids.includes(txId)) await db.tripItems.update(itemId, { matchedTxIds: [...ids, txId] })
+    }
+  }
+}
+
+/**
+ * De rol van een banktransactie binnen zijn vakantie: `'settlement'`
+ * (verrekening met reisgenoten: buiten je eigen kosten, wel in de afstemming),
+ * `'refund'` (terugbetaling van een winkel: verlaagt je kosten) of `null`
+ * (geen rol: een afschrijving is een eigen uitgave, een bijschrijving geldt
+ * als verrekening). Zie `tripCosts`.
+ */
+export async function setTripTxRole(txId, role) {
+  const geldig = role === TRIP_ROLE_SETTLEMENT || role === TRIP_ROLE_REFUND ? role : null
+  await db.transactions.update(txId, { tripRole: geldig })
 }
 
 /* ------------------------------------------------------------------ *
@@ -237,9 +306,13 @@ async function koppel(tripId, ids) {
 /**
  * Zet een ingelezen settlement in de database.
  *
- * Bestaande regels (zelfde datum + omschrijving + bedrag) blijven staan met hun
- * categorie en hun koppeling aan de bank; nieuwe komen erbij; regels die niet
- * meer in de PDF staan verdwijnen.
+ * Bestaande regels (zelfde datum + omschrijving + bedrag, of anders een uniek
+ * paar op datum + bedrag) blijven staan met hun categorie en hun koppeling aan
+ * de bank; omschrijving, betaler, deelnemers en aandeel lopen mee met de PDF.
+ * Nieuwe komen erbij; regels die niet meer in de PDF staan verdwijnen — maar
+ * alleen met `confirmRemoval: true`. Zonder die bevestiging gooit de functie
+ * een fout en schrijft hij niets: de aanroeper toont eerst de diff
+ * (`diffSplitserRows`) en vraagt het.
  *
  * @param tripId
  * @param rows        regels uit `parseSplitserPdf`
@@ -247,14 +320,22 @@ async function koppel(tripId, ids) {
  * @param fileName    voor het importlogboek op de vakantie
  * @param categorize  async (row) => { category, subcategory } — de aanroeper
  *                    hangt hier `categorizeWithLearning` in.
+ * @param confirmRemoval  true als de gebruiker heeft bevestigd dat regels
+ *                    mogen verdwijnen
  * @returns {Promise<{added:number, kept:number, removed:number}>}
  */
-export async function importSplitserRows(tripId, { rows = [], myName, fileName = '', categorize } = {}) {
+export async function importSplitserRows(tripId, { rows = [], myName, fileName = '', categorize, confirmRemoval = false } = {}) {
   const trip = await db.trips.get(tripId)
   if (!trip) throw new Error('Deze vakantie bestaat niet meer.')
 
   const bestaand = await db.tripItems.where('tripId').equals(tripId).toArray()
   const { toAdd, kept, toRemove } = diffSplitserRows(bestaand, rows)
+  if (toRemove.length && !confirmRemoval) {
+    const err = new Error(`${toRemove.length} ${toRemove.length === 1 ? 'regel verdwijnt' : 'regels verdwijnen'} bij deze import. Bevestig dat eerst.`)
+    err.code = 'SPLITSER_REMOVAL_UNCONFIRMED'
+    err.removed = toRemove.length
+    throw err
+  }
 
   // Buiten de db-transactie: categoriseren leest zijn eigen tabellen.
   const nieuw = []
@@ -278,8 +359,16 @@ export async function importSplitserRows(tripId, { rows = [], myName, fileName =
   await db.transaction('rw', db.trips, db.tripItems, async () => {
     if (toRemove.length) await db.tripItems.bulkDelete(toRemove)
     if (nieuw.length) await db.tripItems.bulkAdd(nieuw)
-    // Mijn naam kan gewijzigd zijn; de aandelen van bestaande regels lopen mee.
-    for (const { id, row } of kept) await db.tripItems.update(id, { myShare: shareOf(row, myName) })
+    // Wat Splitser zegt loopt mee (ook mijn naam kan gewijzigd zijn); de
+    // categorie en de koppeling met de bank blijven van de bestaande regel.
+    for (const { id, row } of kept) {
+      await db.tripItems.update(id, {
+        description: row.description,
+        payer: row.payer,
+        participants: row.participants,
+        myShare: shareOf(row, myName),
+      })
+    }
     const eerder = Array.isArray(trip.splitser?.imported) ? trip.splitser.imported : []
     await db.trips.update(tripId, {
       splitser: {
@@ -320,9 +409,12 @@ export function useTripCandidateTransactions(trip) {
 
 /**
  * Koppelt Splitser-regels die ík voorschoot aan hun banktransactie: zelfde
- * bedrag, datum dichtbij. Kijkt óók naar bankregels die nog niet aan de
- * vakantie hangen — die worden dan meteen aan de vakantie gekoppeld.
- * Bestaande (handmatige) koppelingen blijven met rust.
+ * bedrag, datum dichtbij. Alleen banktransacties die al aan déze vakantie
+ * hangen: een losse betaling met toevallig hetzelfde bedrag trekken we niet
+ * stilletjes de reis in (dat doe je met de hand in het regel-detail).
+ * Bestaande (handmatige) koppelingen blijven met rust, een regel die bewust
+ * "contant" is ook, en een bankregel die je bij een regel hebt losgehaald
+ * (`rejectedTxIds`) komt bij die regel niet automatisch terug.
  * @returns {Promise<number>} aantal nieuwe koppelingen
  */
 export async function autoMatchTripItems(tripId, myName) {
@@ -330,26 +422,20 @@ export async function autoMatchTripItems(tripId, myName) {
   if (!trip) return 0
   const naam = myName ?? trip.splitser?.myName ?? (await getSplitserName())
   const items = await db.tripItems.where('tripId').equals(tripId).toArray()
-  const open = items.filter(i => matchedIdsOf(i).length === 0)
+  const open = items.filter(i => matchedIdsOf(i).length === 0 && !i.noBank)
   if (!open.length) return 0
 
-  const kandidaten = await tripCandidateTransactions(trip)
   const bezet = new Set(items.flatMap(matchedIdsOf))
-  // Automatisch alleen eigen en losse regels; wat in een andere vakantie zit
-  // laten we staan (dat kies je desnoods met de hand).
-  const vrij = kandidaten.filter(tx => !bezet.has(tx.id) && (tx.tripId == null || tx.tripId === tripId))
+  // Een verrekening met een reisgenoot is nooit de betaling van een regel.
+  const vrij = (await db.transactions.where('tripId').equals(tripId).toArray())
+    .filter(tx => !bezet.has(tx.id) && tx.tripRole !== TRIP_ROLE_SETTLEMENT)
 
   // Banken boeken soms dagen later; een exact bedrag binnen 10 dagen is
   // vrijwel zeker dezelfde betaling.
-  const matches = suggestMatches(open, vrij, naam, { dagen: 10 })
+  const matches = suggestMatches(open, vrij, naam, { dagen: 10, tripId })
   if (!matches.size) return 0
-  const perId = new Map(vrij.map(tx => [tx.id, tx]))
-  await db.transaction('rw', db.tripItems, db.transactions, async () => {
-    for (const [itemId, txId] of matches) {
-      await db.tripItems.update(itemId, { matchedTxIds: [txId] })
-      // Een losse bankregel hoort vanaf nu bij deze vakantie.
-      if (perId.get(txId)?.tripId == null) await db.transactions.update(txId, { tripId })
-    }
+  await db.transaction('rw', db.tripItems, async () => {
+    for (const [itemId, txId] of matches) await db.tripItems.update(itemId, { matchedTxIds: [txId] })
   })
   return matches.size
 }
@@ -368,22 +454,44 @@ export async function toggleTripItemMatch(itemId, txId) {
   const item = await db.tripItems.get(itemId)
   if (!item || txId == null) return
   const huidig = matchedIdsOf(item)
+  const afgewezen = rejectedIdsOf(item)
   await db.transaction('rw', db.tripItems, db.transactions, async () => {
     if (huidig.includes(txId)) {
-      await db.tripItems.update(itemId, { matchedTxIds: huidig.filter(id => id !== txId) })
+      // Handmatig losgehaald: onthouden, zodat automatisch koppelen hem bij de
+      // volgende opening niet terugzet.
+      await db.tripItems.update(itemId, {
+        matchedTxIds: huidig.filter(id => id !== txId),
+        rejectedTxIds: [...new Set([...afgewezen, txId])],
+      })
       return
     }
-    // Een bankregel die los stond (of in een andere vakantie) hoort vanaf nu bij deze.
+    // Een bankregel die los stond (of in een andere vakantie) hoort vanaf nu
+    // bij deze; de regels van die andere vakantie laten hem los.
     const tx = await db.transactions.get(txId)
-    if (tx && tx.tripId !== item.tripId) await db.transactions.update(txId, { tripId: item.tripId })
+    if (tx && tx.tripId !== item.tripId) {
+      await db.transactions.update(txId, { tripId: item.tripId })
+      if (tx.tripId != null) await forgetTripItemLinks([txId], { exceptTripId: item.tripId })
+    }
     // Een echte koppeling maakt een eerdere "contant"-markering ongedaan.
-    await db.tripItems.update(itemId, { matchedTxIds: [...huidig, txId], noBank: false })
+    await db.tripItems.update(itemId, {
+      matchedTxIds: [...huidig, txId],
+      rejectedTxIds: afgewezen.filter(id => id !== txId),
+      noBank: false,
+    })
   })
 }
 
-/** "Nog niet gekoppeld": alle banktransacties van deze regel los. */
+/**
+ * "Nog niet gekoppeld": alle banktransacties van deze regel los — en die
+ * komen bij deze regel ook niet automatisch terug.
+ */
 export async function clearTripItemMatches(itemId) {
-  await db.tripItems.update(itemId, { matchedTxIds: [] })
+  const item = await db.tripItems.get(itemId)
+  if (!item) return
+  await db.tripItems.update(itemId, {
+    matchedTxIds: [],
+    rejectedTxIds: [...new Set([...rejectedIdsOf(item), ...matchedIdsOf(item)])],
+  })
 }
 
 /**

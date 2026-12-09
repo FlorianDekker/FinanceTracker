@@ -60,6 +60,9 @@ export function PartialClaimSheet({ onClose, onSaved }) {
       note: (displayNote || defaultNote).trim(),
       claimStatus: 'open',
       claimBatchId: null,
+      // Een rij die alleen bestaat als declaratie: "toch geen declaratie" mag
+      // hem verwijderen (zie isSyntheticPartialClaim in utils/claims.js).
+      synthetic: true,
     })
     setBusy(false)
     onSaved?.()

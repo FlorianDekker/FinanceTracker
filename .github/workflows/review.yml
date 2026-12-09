@@ -1,0 +1,95 @@
+name: Review
+
+# Review door Claude (Opus) op elke pull request die code raakt. Het niveau uit REVIEW.md staat in
+# de naam van de stap. Draait op het Claude-abonnement van wie het geheim CLAUDE_CODE_OAUTH_TOKEN
+# heeft gezet (`claude setup-token`, een jaar geldig). Zonder de Claude GitHub-app: de opmerkingen
+# komen van de standaard-bot van GitHub Actions.
+#
+# Wanneer: bij het openen van een pull request, en opnieuw als je het label `review-opnieuw` zet.
+# Niet bij elke push: de review-plugin slaat een pull request over waar al een review op staat,
+# en die controle kost bij elke push verbruik zonder iets op te leveren.
+#
+# De repo is openbaar. Een pull request vanuit een fork krijgt van GitHub geen geheimen mee, dus
+# een vreemde kan hiermee geen verbruik maken; de stap hieronder slaat zo'n pull request over.
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened, labeled]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "public/**"
+      - ".github/**"
+      - ".githooks/**"
+      - "package.json"
+      - "package-lock.json"
+      - "index.html"
+      - "*.config.js"
+
+# Een nieuwe gebeurtenis op dezelfde pull request breekt de lopende review af.
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'labeled' || github.event.label.name == 'review-opnieuw')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: read
+      statuses: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      # Opnieuw beoordelen: de vorige review-opmerking weghalen (anders slaat de plugin de pull
+      # request over) en het label eraf, zodat je het later nog eens kunt zetten.
+      - name: Vorige review opruimen
+        if: github.event.action == 'labeled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=${{ github.event.pull_request.number }}
+          gh api "repos/${{ github.repository }}/issues/$pr/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("## Code review"))) | .id' |
+            while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/issues/comments/$id"; done
+          # Ook de bevindingen bij de regels van de vorige ronde: wat nog geldt, komt opnieuw.
+          gh api "repos/${{ github.repository }}/pulls/$pr/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]") | .id' |
+            while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/pulls/comments/$id"; done
+          gh pr edit "$pr" --repo ${{ github.repository }} --remove-label review-opnieuw
+
+      - name: Risico bepalen
+        id: risico
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # De paden staan op één plek: .github/risico.sh (ook gebruikt voor het label, risico.yml).
+          niveau=$(gh pr diff ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --name-only | bash .github/risico.sh)
+          echo "niveau=$niveau" >> "$GITHUB_OUTPUT"
+
+      - name: Review (risico ${{ steps.risico.outputs.niveau }})
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+          plugins: "code-review@claude-plugins-official"
+          prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
+          # Het verslag komt in de samenvatting van de run, ook als er geen bevindingen zijn.
+          display_report: "true"
+          claude_args: '--model claude-opus-5-5 --max-turns 40 --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Zonder dit starten de zoek-agents op de achtergrond en stopt de run voordat ze klaar
+          # zijn: geen enkele opmerking, en toch een groen vinkje (gezien bij GuptaTools, 7-12-2026).
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"

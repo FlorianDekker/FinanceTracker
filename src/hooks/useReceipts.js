@@ -11,18 +11,22 @@ import { recordEvent, normalizeMerchant } from '../utils/merchantLearning'
 import {
   DEFAULT_BASE_URL,
   DEFAULT_MODEL,
+  ONVEILIGE_URL_MELDING,
   ReceiptExtractError,
   extractReceipt,
+  isVeiligeBaseUrl,
   nameKey as productKey,
+  parseAmount,
+  parseDate,
   rond,
   validateReceipt,
 } from '../utils/receipts/extract'
 import { downscaleImage, isWaarschijnlijkHeic, makeThumb } from '../utils/receipts/image'
-import { extractPdfText, renderPdfPage } from '../utils/receipts/pdfText'
+import { extractPdfText, renderPdfPages } from '../utils/receipts/pdfText'
 import { normalizeGroup } from '../utils/receipts/groups'
 import { bestMatch, findTransactionCandidates } from '../utils/receipts/match'
 import { receiptItemRows } from '../utils/receipts/items'
-import { matchDiscounts } from '../utils/receipts/discounts'
+import { heeftOnderscheidendeNaam, matchDiscounts } from '../utils/receipts/discounts'
 import { receiptImageBytes } from '../utils/backup'
 
 /* ------------------------------------------------------------------ *
@@ -40,6 +44,10 @@ export const STATS_SETTING = 'receiptStats'
 export const GROUP_OVERRIDES_SETTING = 'receiptGroupOverrides'
 export const DISCOUNT_LINKS_SETTING = 'receiptDiscountLinks'
 export const PERSIST_SETTING = 'receiptPersistRequested'
+// Versie van de vorm van `receiptItems`; bij een hogere versie worden alle
+// regels één keer opnieuw afgeleid (zie `herbouwBonregels`).
+export const ITEMS_VERSION_SETTING = 'receiptItemsVersion'
+const ITEMS_VERSION = 2
 
 export const RECEIPT_STATUSES = ['new', 'extracting', 'extracted', 'review', 'linked', 'error']
 
@@ -79,8 +87,14 @@ export async function getAiConfig() {
   }
 }
 
-/** Slaat baseUrl/model op in `ai` en de sleutel los in `aiApiKey`. */
+/**
+ * Slaat baseUrl/model op in `ai` en de sleutel los in `aiApiKey`. Een baseUrl
+ * zonder https:// (behalve localhost) wordt geweigerd: de sleutel gaat mee in
+ * elke aanroep. Leeg mag wel; dan geldt de standaard.
+ */
 export async function setAiConfig(patch = {}) {
+  const url = String(patch.baseUrl ?? '').trim()
+  if (url && !isVeiligeBaseUrl(url)) throw new Error(ONVEILIGE_URL_MELDING)
   const huidig = await getAiConfig()
   const next = { ...huidig, ...patch }
   await db.settings.put({ key: AI_SETTING, value: { baseUrl: next.baseUrl, model: next.model } })
@@ -233,25 +247,67 @@ function discountTotalVan(receipt) {
   return rond(uitKortingen)
 }
 
+// `editedAt`: met de hand ingevulde regels of kop tellen als "uitgelezen",
+// ook als het model er nooit aan te pas kwam (bijv. na een mislukte uitlezing).
 function statusVoor(receipt) {
   if (receipt.transactionId != null) return 'linked'
-  if (receipt.extractedAt == null) return 'new'
+  if (receipt.extractedAt == null && receipt.editedAt == null) return 'new'
   return receipt.validation?.ok === false ? 'review' : 'extracted'
+}
+
+/**
+ * De enige schrijfroute voor de inhoud van een bon: leest binnen één
+ * Dexie-rw-transactie de ACTUELE rij, laat `muteer(bon)` er een patch van
+ * maken, schrijft die en spiegelt de regels naar `receiptItems`. Zo kan een
+ * koppeling of correctie die tussendoor gebeurde (uitlezen duurt 3–60 s) niet
+ * meer door een verouderde kopie worden overschreven.
+ *
+ * `muteer` mag alleen Dexie-werk awaiten (geen fetch): ander async werk sluit
+ * de transactie. Geeft `muteer` niets terug, dan wordt er niets geschreven.
+ * Tabellen die `muteer` daarnaast gebruikt (bijv. `db.settings`) gaan via
+ * `tabellen` mee in de transactie.
+ *
+ * @returns {Promise<object>} de bon zoals hij daarna in de database staat
+ */
+export async function schrijfBon(receiptId, muteer, { tabellen = [] } = {}) {
+  return db.transaction('rw', [db.receipts, db.receiptItems, ...tabellen], async () => {
+    const bon = await db.receipts.get(receiptId)
+    if (!bon) throw new Error('Deze bon bestaat niet meer.')
+    const patch = await muteer(bon)
+    if (!patch) return bon
+    const bijgewerkt = { ...bon, ...patch, id: receiptId }
+    await db.receipts.update(receiptId, patch)
+    await syncReceiptItems(bijgewerkt)
+    return bijgewerkt
+  })
+}
+
+// Met "afbeeldingen bewaren" uit mogen de foto's weg zodra de bon klopt. Zolang
+// hij niet klopt, blijven ze: daar moet nog naar gekeken, en misschien
+// opnieuw uitgelezen worden — en dat kan alleen met de invoer erbij.
+function beeldenWeg(samen, bewaarBeelden) {
+  if (bewaarBeelden || samen.validation?.ok !== true) return {}
+  if (!(samen.pages?.length) && samen.pdf == null && samen.thumb == null) return {}
+  return { pages: [], pdf: null, thumb: null }
 }
 
 function isPdf(file) {
   return (file?.type ?? '').includes('pdf') || /\.pdf$/i.test(file?.name ?? '')
 }
 
-async function nieuweBon(data) {
-  const nu = Date.now()
-  const id = await db.receipts.add({
-    transactionId: data.transactionId ?? null,
+/**
+ * Maakt een bon aan. Met `transactionId` loopt het koppelen via hetzelfde pad
+ * als `linkToTransaction` en in dezelfde Dexie-transactie: beide kanten gezet,
+ * een eventuele oude bon van die transactie los, status 'linked'.
+ */
+async function nieuweBon(data, transactionId = null) {
+  const rij = {
+    transactionId: null,
     source: data.source ?? 'file',
     pages: data.pages ?? [],
     pdf: data.pdf ?? null,
     thumb: data.thumb ?? null,
-    capturedAt: nu,
+    capturedAt: Date.now(),
     merchant: null,
     merchantKey: '',
     date: null,
@@ -266,6 +322,11 @@ async function nieuweBon(data) {
     extractedAt: null,
     status: 'new',
     error: null,
+  }
+  const id = await db.transaction('rw', db.receipts, db.transactions, db.receiptItems, async () => {
+    const nieuwId = await db.receipts.add(rij)
+    if (transactionId != null) await koppelBinnen(nieuwId, transactionId)
+    return nieuwId
   })
   // Bij de eerste bon meteen om persistente opslag vragen.
   requestPersist().catch(() => {})
@@ -275,7 +336,8 @@ async function nieuweBon(data) {
 /**
  * Voegt foto's en/of PDF's toe. Meerdere afbeeldingen in één keer gelden als
  * meerdere stukken van dezelfde bon (zo leest het model ze ook uit); elke PDF
- * wordt een eigen bon.
+ * wordt een eigen bon. Met `transactionId` wordt alleen de eerst aangemaakte
+ * bon gekoppeld: een transactie heeft er maar één.
  *
  * @returns {Promise<number[]>} de id's van de aangemaakte bonnen
  */
@@ -285,8 +347,10 @@ export async function addReceiptFromFiles(files, source = 'file', { transactionI
 
   const ids = []
   const afbeeldingen = []
+  let koppelAan = transactionId
+  const neemKoppeling = () => { const t = koppelAan; koppelAan = null; return t }
   for (const file of lijst) {
-    if (isPdf(file)) ids.push(await addReceiptFromPdf(file, { transactionId }))
+    if (isPdf(file)) ids.push(await addReceiptFromPdf(file, { transactionId: neemKoppeling() }))
     else afbeeldingen.push(file)
   }
   if (afbeeldingen.length) {
@@ -301,15 +365,19 @@ export async function addReceiptFromFiles(files, source = 'file', { transactionI
         throw err
       }
     }
-    ids.push(await nieuweBon({ source, pages, thumb: await makeThumb(pages[0]), transactionId }))
+    ids.push(await nieuweBon({ source, pages, thumb: await makeThumb(pages[0]) }, neemKoppeling()))
   }
   return ids
 }
 
+export const MAX_PDF_PAGINAS = 4
+
 /**
  * Een tekst-PDF (de AH-app levert die) wordt zowel gerenderd als uitgelezen:
  * het beeld geeft de layout en het logo, de tekst de exacte bedragen. Gemeten
- * scoorde die combinatie als enige in alle varianten 10/10.
+ * scoorde die combinatie als enige in alle varianten 10/10. Van een tekst-PDF
+ * gaat alleen pagina 1 als beeld mee (de tekst dekt de rest); van een scan-PDF
+ * alle pagina's, tot `MAX_PDF_PAGINAS`.
  */
 export async function addReceiptFromPdf(file, { transactionId = null } = {}) {
   const buffer = await file.arrayBuffer()
@@ -322,9 +390,9 @@ export async function addReceiptFromPdf(file, { transactionId = null } = {}) {
   const pages = []
   let thumb = null
   try {
-    const beeld = await renderPdfPage(buffer, { page: 1, maxSide: 1600, quality: 0.8 })
-    pages.push(beeld)
-    thumb = await makeThumb(beeld)
+    const beelden = await renderPdfPages(buffer, { maxPages: rawText ? 1 : MAX_PDF_PAGINAS, maxSide: 1600, quality: 0.8 })
+    pages.push(...beelden)
+    thumb = await makeThumb(beelden[0])
   } catch (err) {
     if (!rawText) throw new Error(`Deze PDF kon niet worden gelezen: ${err.message}`)
   }
@@ -335,8 +403,7 @@ export async function addReceiptFromPdf(file, { transactionId = null } = {}) {
     pdf: new Blob([buffer], { type: 'application/pdf' }),
     thumb,
     rawText,
-    transactionId,
-  })
+  }, transactionId)
 }
 
 /**
@@ -401,23 +468,48 @@ async function telStatsOp(usage, model) {
   return value
 }
 
+export const GEEN_INVOER_MELDING = 'Van deze bon zijn geen afbeelding en geen tekst meer bewaard, dus opnieuw uitlezen kan niet. Corrigeer de bon hieronder met de hand.'
+export const ONDERBROKEN_MELDING = 'Het uitlezen is onderbroken (de app werd gesloten of herladen). Probeer het opnieuw.'
+
+/** Is er nog invoer (foto's of PDF-tekst) om deze bon (opnieuw) uit te lezen? */
+export function kanOpnieuwUitlezen(bon) {
+  return (Array.isArray(bon?.pages) && bon.pages.length > 0) || !!String(bon?.rawText ?? '').trim()
+}
+
+// Bonnen die in déze pagina-sessie worden uitgelezen. Een 'extracting'-bon die
+// hier niet in staat, is van een eerdere (gesloten of herladen) sessie.
+const lopend = new Set()
+
 /**
  * Leest één bon uit en slaat het resultaat op.
- * Status: `extracting` → `extracted` (validatie klopt) of `review` (verschil).
- * Mislukt het, dan blijft de bon staan met status `error` en een NL-melding.
+ * Status: `extracting` → `extracted` (validatie klopt) of `review` (verschil),
+ * of `linked` als de bon intussen gekoppeld is (of `autoLink` precies één
+ * exacte transactie vond). Mislukt het, dan krijgt een bon die al eens goed
+ * was uitgelezen zijn vorige status terug; een nieuwe bon wordt `error` met
+ * een NL-melding.
+ *
+ * De netwerkaanroep zit bewust buiten elke Dexie-transactie; het resultaat
+ * wordt via `schrijfBon` op de ACTUELE rij gezet.
  */
-export async function extractReceiptById(receiptId, { model, signal, language = 'nl' } = {}) {
+export async function extractReceiptById(receiptId, { model, signal, language = 'nl', autoLink: koppelAutomatisch = true } = {}) {
   const bon = await db.receipts.get(receiptId)
   if (!bon) throw new Error('Deze bon bestaat niet meer.')
+  if (lopend.has(receiptId)) throw new Error('Deze bon wordt al uitgelezen.')
+  // Vooraf weigeren: anders gooit extractReceipt "geen bon meegegeven" en
+  // belandt een goede bon op "Mislukt".
+  if (!kanOpnieuwUitlezen(bon)) throw new ReceiptExtractError('validation', GEEN_INVOER_MELDING)
 
   const ai = await getAiConfig()
   if (!ai.apiKey) {
     throw new ReceiptExtractError('auth', 'Er is nog geen API-sleutel ingesteld. Vul hem in bij Instellingen → AI & bonnetjes.')
   }
   const gekozenModel = model || ai.model
-  await db.receipts.update(receiptId, { status: 'extracting', error: null })
+  const [overrides, links, bewaarBeelden] = await Promise.all([getGroupOverrides(), getDiscountLinks(), getStoreImages()])
 
+  lopend.add(receiptId)
+  let bijgewerkt
   try {
+    await db.receipts.update(receiptId, { status: 'extracting', extractingSince: Date.now(), error: null })
     const uit = await extractReceipt({
       images: bon.pages ?? [],
       text: bon.rawText || undefined,
@@ -425,67 +517,151 @@ export async function extractReceiptById(receiptId, { model, signal, language = 
       signal,
       language,
     })
+    // De aanroep is betaald, ook als het opslaan hierna nog misgaat.
+    await telStatsOp(uit.raw?.usage, gekozenModel).catch(() => {})
 
-    const items = applyGroupOverrides(uit.items, await getGroupOverrides())
-    const discounts = matchDiscounts(items, uit.discounts, { learned: await getDiscountLinks() })
+    const items = applyGroupOverrides(uit.items, overrides)
+    const discounts = matchDiscounts(items, uit.discounts, { learned: links })
     const validation = validateReceipt({ ...uit, items })
-    const patch = {
-      merchant: uit.merchant,
-      // normalizeMerchant geeft { merchantKey, baseKey, tokens } terug; alleen
-      // de string hoort in de index.
-      merchantKey: uit.merchant ? normalizeMerchant(uit.merchant).merchantKey : '',
-      date: uit.date,
-      time: uit.time,
-      total: uit.total,
-      currency: uit.currency,
-      items,
-      discounts,
-      discountTotal: discountTotalVan({ discounts }),
-      validation,
-      model: uit.raw?.model ?? gekozenModel,
-      extractedAt: Date.now(),
-      error: null,
-    }
-    patch.status = statusVoor({ ...bon, ...patch })
-
-    // Alleen tekst bewaren: na een geslaagde uitlezing mogen de foto's weg.
-    if (!(await getStoreImages())) {
-      patch.pages = []
-      patch.pdf = null
-      patch.thumb = null
-    }
-
-    await db.receipts.update(receiptId, patch)
-    const bijgewerkt = { ...bon, ...patch, id: receiptId }
-    await syncReceiptItems(bijgewerkt)
-    await telStatsOp(uit.raw?.usage, gekozenModel)
-    return bijgewerkt
+    bijgewerkt = await schrijfBon(receiptId, actueel => {
+      const patch = {
+        merchant: uit.merchant,
+        // normalizeMerchant geeft { merchantKey, baseKey, tokens } terug; alleen
+        // de string hoort in de index.
+        merchantKey: uit.merchant ? normalizeMerchant(uit.merchant).merchantKey : '',
+        date: uit.date,
+        time: uit.time,
+        total: uit.total,
+        currency: uit.currency,
+        items,
+        discounts,
+        discountTotal: discountTotalVan({ discounts }),
+        validation,
+        model: uit.raw?.model ?? gekozenModel,
+        extractedAt: Date.now(),
+        extractingSince: null,
+        error: null,
+      }
+      // statusVoor op de actuele rij: een koppeling van tijdens het uitlezen blijft staan.
+      patch.status = statusVoor({ ...actueel, ...patch })
+      return { ...patch, ...beeldenWeg({ ...actueel, ...patch }, bewaarBeelden) }
+    })
   } catch (err) {
     const { message } = receiptErrorMessage(err)
-    await db.receipts.update(receiptId, { status: 'error', error: message })
+    await db.transaction('rw', db.receipts, async () => {
+      const actueel = await db.receipts.get(receiptId)
+      if (!actueel) return
+      await db.receipts.update(receiptId, actueel.extractedAt != null || actueel.editedAt != null
+        ? { status: statusVoor(actueel), extractingSince: null, error: null }
+        : { status: 'error', extractingSince: null, error: message })
+    }).catch(() => {})
     throw err
+  } finally {
+    lopend.delete(receiptId)
   }
+
+  if (koppelAutomatisch && bijgewerkt.transactionId == null) {
+    try {
+      const res = await autoLink(receiptId)
+      if (res.linked) bijgewerkt = (await db.receipts.get(receiptId)) ?? bijgewerkt
+    } catch { /* automatisch koppelen is een extraatje; de uitlezing zelf is gelukt */ }
+  }
+  return bijgewerkt
 }
 
+export const HANGEND_NA_MS = 2 * 60_000
+
+/**
+ * Een bon die op 'extracting' staat terwijl er in deze sessie niets loopt, is
+ * blijven hangen (app gesloten of herladen tijdens het uitlezen). Na
+ * `naMs` krijgt hij zijn vorige status terug, of 'error' met een melding als
+ * hij nog nooit was uitgelezen — dan staat hij weer bij "Te controleren".
+ * Loopt de uitlezing in een ander tabblad tóch nog, dan zet die het
+ * eindresultaat er gewoon overheen.
+ *
+ * @returns {Promise<number>} aantal herstelde bonnen
+ */
+export async function herstelHangendeUitlezingen({ nu = Date.now(), naMs = HANGEND_NA_MS } = {}) {
+  return db.transaction('rw', db.receipts, async () => {
+    const hangend = await db.receipts.where('status').equals('extracting').toArray()
+    let aantal = 0
+    for (const bon of hangend) {
+      if (lopend.has(bon.id)) continue
+      const sinds = Number(bon.extractingSince) || 0
+      if (sinds && nu - sinds < naMs) continue
+      await db.receipts.update(bon.id, bon.extractedAt != null || bon.editedAt != null
+        ? { status: statusVoor(bon), extractingSince: null }
+        : { status: 'error', extractingSince: null, error: ONDERBROKEN_MELDING })
+      aantal++
+    }
+    return aantal
+  })
+}
+
+/**
+ * Leidt `receiptItems` één keer opnieuw af als de vorm van die rijen is
+ * veranderd (`ITEMS_VERSION`). Geen Dexie-schemawijziging nodig: het is een
+ * afgeleide tabel.
+ *
+ * @returns {Promise<number>} aantal opnieuw gespiegelde bonnen
+ */
+export async function herbouwBonregels({ forceer = false } = {}) {
+  const versie = await db.settings.get(ITEMS_VERSION_SETTING)
+  if (!forceer && Number(versie?.value) >= ITEMS_VERSION) return 0
+  return db.transaction('rw', db.receipts, db.receiptItems, db.settings, async () => {
+    const ids = await db.receipts.toCollection().primaryKeys()
+    for (const id of ids) {
+      const bon = await db.receipts.get(id)
+      if (bon) await syncReceiptItems(bon)
+    }
+    await db.settings.put({ key: ITEMS_VERSION_SETTING, value: ITEMS_VERSION })
+    return ids.length
+  })
+}
+
+/** Onderhoud bij het openen van de bonnen: hangende uitlezingen en oude regels. Gooit nooit. */
+export async function onderhoudBonnen() {
+  const [hersteld, herbouwd] = await Promise.all([
+    herstelHangendeUitlezingen().catch(() => 0),
+    herbouwBonregels().catch(() => 0),
+  ])
+  return { hersteld, herbouwd }
+}
+
+const TEST_TIMEOUT_MS = 20_000
+
 /** Kleine tekst-only aanroep om sleutel, baseUrl en model te controleren. */
-export async function testAiConnection({ baseUrl, apiKey, model } = {}) {
+export async function testAiConnection({ baseUrl, apiKey, model, timeoutMs = TEST_TIMEOUT_MS } = {}) {
   const ai = { ...(await getAiConfig()), ...Object.fromEntries(Object.entries({ baseUrl, apiKey, model }).filter(([, v]) => v != null && v !== '')) }
   if (!ai.apiKey) throw new ReceiptExtractError('auth', 'Vul eerst een API-sleutel in.')
+  if (!isVeiligeBaseUrl(ai.baseUrl)) throw new ReceiptExtractError('network', ONVEILIGE_URL_MELDING)
   const start = Date.now()
-  const res = await fetch(`${String(ai.baseUrl).replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ai.apiKey}` },
-    body: JSON.stringify({
-      model: ai.model,
-      messages: [{ role: 'user', content: 'Antwoord met exact het woord: ok' }],
-      max_tokens: 8,
-      temperature: 0,
-      chat_template_kwargs: { enable_thinking: false },
-    }),
-  }).catch(err => {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  let res
+  let tekst
+  try {
+    res = await fetch(`${String(ai.baseUrl).replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ai.apiKey}` },
+      body: JSON.stringify({
+        model: ai.model,
+        messages: [{ role: 'user', content: 'Antwoord met exact het woord: ok' }],
+        max_tokens: 8,
+        temperature: 0,
+        chat_template_kwargs: { enable_thinking: false },
+      }),
+      signal: ctrl.signal,
+    })
+    tekst = await res.text()
+  } catch (err) {
+    if (ctrl.signal.aborted) {
+      throw new ReceiptExtractError('network', `De AI-dienst antwoordde niet binnen ${Math.round(timeoutMs / 1000)} seconden.`, { cause: err })
+    }
     throw new ReceiptExtractError('network', 'Geen verbinding met de AI-dienst. Controleer de URL en je internetverbinding.', { cause: err })
-  })
-  const tekst = await res.text()
+  } finally {
+    clearTimeout(timer)
+  }
   if (res.status === 401 || res.status === 403) {
     throw new ReceiptExtractError('auth', 'De API-sleutel werd geweigerd.', { status: res.status, detail: tekst.slice(0, 200) })
   }
@@ -519,37 +695,75 @@ function normaliseerItem(item) {
 }
 
 /**
+ * Patch voor elke handmatige correctie: validatie en status opnieuw, de
+ * foutmelding weg (de bon is nu met de hand bijgewerkt) en — met "afbeeldingen
+ * bewaren" uit — de foto's alsnog weg zodra een uitgelezen bon klopt.
+ */
+function correctiePatch(bon, wijziging, bewaarBeelden) {
+  const samen = { ...bon, ...wijziging }
+  const patch = { ...wijziging, editedAt: Date.now(), error: null }
+  patch.validation = validateReceipt(samen)
+  patch.discountTotal = discountTotalVan(samen)
+  patch.status = bon.status === 'extracting' ? 'extracting' : statusVoor({ ...samen, ...patch })
+  if (bon.extractedAt != null) Object.assign(patch, beeldenWeg({ ...samen, ...patch }, bewaarBeelden))
+  return patch
+}
+
+/**
  * Slaat gecorrigeerde regels op, spiegelt ze naar `receiptItems` en onthoudt
  * elke handmatig gewijzigde groep per `nameKey` — het model is daar volgens de
  * meting het minst betrouwbaar in, dus leren we het zelf.
+ *
+ * Let op: `discounts[].itemIndex` verwijst naar posities in `items`. Gebruik
+ * voor toevoegen/verwijderen `addReceiptItem`/`removeReceiptItem`, die de
+ * kortingskoppelingen meeschuiven.
  */
 export async function updateReceiptItems(receiptId, items, { learnGroups = true } = {}) {
-  const bon = await db.receipts.get(receiptId)
-  if (!bon) throw new Error('Deze bon bestaat niet meer.')
   const nieuw = (Array.isArray(items) ? items : []).map(normaliseerItem)
+  const bewaarBeelden = await getStoreImages()
 
-  if (learnGroups) {
-    const oud = new Map((bon.items ?? []).map(i => [i.nameKey || productKey(i.name), i.group]))
-    const overrides = await getGroupOverrides()
-    let gewijzigd = false
-    for (const item of nieuw) {
-      if (!item.nameKey) continue
-      const voor = oud.get(item.nameKey)
-      if (voor !== undefined && voor !== item.group && overrides[item.nameKey] !== item.group) {
-        overrides[item.nameKey] = item.group
-        gewijzigd = true
+  return schrijfBon(receiptId, async bon => {
+    if (learnGroups) {
+      const oud = new Map((bon.items ?? []).map(i => [i.nameKey || productKey(i.name), i.group]))
+      const overrides = await getGroupOverrides()
+      let gewijzigd = false
+      for (const item of nieuw) {
+        if (!item.nameKey) continue
+        const voor = oud.get(item.nameKey)
+        if (voor !== undefined && voor !== item.group && overrides[item.nameKey] !== item.group) {
+          overrides[item.nameKey] = item.group
+          gewijzigd = true
+        }
       }
+      if (gewijzigd) await db.settings.put({ key: GROUP_OVERRIDES_SETTING, value: overrides })
     }
-    if (gewijzigd) await db.settings.put({ key: GROUP_OVERRIDES_SETTING, value: overrides })
-  }
+    return correctiePatch(bon, { items: nieuw }, bewaarBeelden)
+  }, { tabellen: [db.settings] })
+}
 
-  const validation = validateReceipt({ ...bon, items: nieuw })
-  const patch = { items: nieuw, validation, discountTotal: discountTotalVan(bon) }
-  patch.status = statusVoor({ ...bon, ...patch })
-  await db.receipts.update(receiptId, patch)
-  const bijgewerkt = { ...bon, ...patch }
-  await syncReceiptItems(bijgewerkt)
-  return bijgewerkt
+/** Een regel achteraan toevoegen (bijv. een product dat het model miste). */
+export async function addReceiptItem(receiptId, item) {
+  const nieuw = normaliseerItem(item)
+  const bewaarBeelden = await getStoreImages()
+  return schrijfBon(receiptId, bon => correctiePatch(bon, { items: [...(bon.items ?? []), nieuw] }, bewaarBeelden))
+}
+
+/**
+ * Verwijdert regel `index`. Kortingen die aan die regel hingen worden los;
+ * kortingen op latere regels schuiven een plek op.
+ */
+export async function removeReceiptItem(receiptId, index) {
+  const bewaarBeelden = await getStoreImages()
+  return schrijfBon(receiptId, bon => {
+    const items = Array.isArray(bon.items) ? bon.items : []
+    if (!Number.isInteger(index) || index < 0 || index >= items.length) return null
+    const discounts = (Array.isArray(bon.discounts) ? bon.discounts : []).map(d => {
+      if (d?.itemIndex == null) return d
+      if (d.itemIndex === index) return { ...d, itemIndex: null }
+      return d.itemIndex > index ? { ...d, itemIndex: d.itemIndex - 1 } : d
+    })
+    return correctiePatch(bon, { items: items.filter((_, i) => i !== index), discounts }, bewaarBeelden)
+  })
 }
 
 /**
@@ -557,44 +771,49 @@ export async function updateReceiptItems(receiptId, items, { learnGroups = true 
  * "los"). Spiegelt meteen naar `receiptItems` (nettoprijzen) en onthoudt de
  * keuze per kortingsnaam, zodat de heuristiek dezelfde koppeling voortaan
  * zelf voorstelt — ook als de productnaam op de bon net weer anders luidt.
+ * Een kortingsnaam zonder onderscheidende woorden ("BONUS") wordt niet
+ * onthouden: anders gaat voortaan elke "BONUS" naar dit ene product.
  */
 export async function updateDiscountLink(receiptId, discountIndex, itemIndex) {
-  const bon = await db.receipts.get(receiptId)
-  if (!bon) throw new Error('Deze bon bestaat niet meer.')
-  const discounts = Array.isArray(bon.discounts) ? bon.discounts : []
-  if (discountIndex < 0 || discountIndex >= discounts.length) return bon
+  const bewaarBeelden = await getStoreImages()
+  return schrijfBon(receiptId, async bon => {
+    const discounts = Array.isArray(bon.discounts) ? bon.discounts : []
+    if (discountIndex < 0 || discountIndex >= discounts.length) return null
 
-  const items = Array.isArray(bon.items) ? bon.items : []
-  const doel = itemIndex != null ? items[itemIndex] : null
-  const nieuweItemIndex = doel ? itemIndex : null
-  const nieuweDiscounts = discounts.map((d, i) => (i === discountIndex ? { ...d, itemIndex: nieuweItemIndex } : d))
+    const items = Array.isArray(bon.items) ? bon.items : []
+    const doel = itemIndex != null ? items[itemIndex] : null
+    const nieuweItemIndex = doel ? itemIndex : null
+    const nieuweDiscounts = discounts.map((d, i) => (i === discountIndex ? { ...d, itemIndex: nieuweItemIndex } : d))
 
-  const dKey = productKey(discounts[discountIndex]?.name)
-  if (dKey) await setDiscountLink(dKey, doel ? (doel.nameKey || productKey(doel.name)) : null)
-
-  const patch = { discounts: nieuweDiscounts }
-  await db.receipts.update(receiptId, patch)
-  const bijgewerkt = { ...bon, ...patch }
-  await syncReceiptItems(bijgewerkt)
-  return bijgewerkt
+    const naam = discounts[discountIndex]?.name
+    const dKey = productKey(naam)
+    if (dKey && heeftOnderscheidendeNaam(naam)) {
+      await setDiscountLink(dKey, doel ? (doel.nameKey || productKey(doel.name)) : null)
+    }
+    return correctiePatch(bon, { discounts: nieuweDiscounts }, bewaarBeelden)
+  }, { tabellen: [db.settings] })
 }
 
 /** Kopregel corrigeren (winkel, datum, tijd, totaal). */
 export async function updateReceiptFields(receiptId, fields = {}) {
-  const bon = await db.receipts.get(receiptId)
-  if (!bon) throw new Error('Deze bon bestaat niet meer.')
-  const patch = { ...fields }
-  if ('merchant' in patch) {
-    patch.merchant = String(patch.merchant ?? '').trim() || null
-    patch.merchantKey = patch.merchant ? normalizeMerchant(patch.merchant).merchantKey : ''
+  const wijziging = { ...fields }
+  if ('merchant' in wijziging) {
+    wijziging.merchant = String(wijziging.merchant ?? '').trim() || null
+    wijziging.merchantKey = wijziging.merchant ? normalizeMerchant(wijziging.merchant).merchantKey : ''
   }
-  if ('total' in patch) patch.total = patch.total == null || patch.total === '' ? null : rond(Number(patch.total))
-  const samen = { ...bon, ...patch }
-  patch.validation = validateReceipt(samen)
-  patch.status = statusVoor({ ...samen, validation: patch.validation })
-  await db.receipts.update(receiptId, patch)
-  await syncReceiptItems({ ...samen, ...patch, id: receiptId })
-  return { ...samen, ...patch }
+  if ('date' in wijziging) {
+    const ruw = String(wijziging.date ?? '').trim()
+    wijziging.date = ruw ? parseDate(ruw) : null
+    if (ruw && !wijziging.date) throw new Error('Deze datum bestaat niet.')
+  }
+  if ('total' in wijziging) {
+    const ruw = wijziging.total
+    const bedrag = ruw == null || ruw === '' ? null : parseAmount(ruw)
+    if (ruw != null && ruw !== '' && bedrag == null) throw new Error('Dit totaalbedrag is niet te lezen.')
+    wijziging.total = bedrag == null ? null : rond(Math.abs(bedrag))
+  }
+  const bewaarBeelden = await getStoreImages()
+  return schrijfBon(receiptId, bon => correctiePatch(bon, wijziging, bewaarBeelden))
 }
 
 /* ------------------------------------------------------------------ *
@@ -617,30 +836,41 @@ export async function findCandidates(receipt, { days = 3, windowDays = 30 } = {}
 }
 
 /**
+ * Het eigenlijke koppelen. Moet binnen een rw-transactie over receipts,
+ * transactions en receiptItems draaien (`linkToTransaction`, `nieuweBon`).
+ */
+async function koppelBinnen(receiptId, transactionId) {
+  const bon = await db.receipts.get(receiptId)
+  if (!bon) throw new Error('Deze bon bestaat niet meer.')
+  const tx = await db.transactions.get(transactionId)
+  if (!tx) throw new Error('Deze transactie bestaat niet meer.')
+
+  // Eén bon per transactie en één transactie per bon: oude koppelingen los,
+  // ook op de gespiegelde regels van de oude bon.
+  if (tx.receiptId != null && tx.receiptId !== receiptId) {
+    const oud = await db.receipts.get(tx.receiptId)
+    if (oud) {
+      await db.receipts.update(oud.id, { transactionId: null, status: statusVoor({ ...oud, transactionId: null }) })
+      await db.receiptItems.where('receiptId').equals(oud.id).modify({ transactionId: null })
+    }
+  }
+  if (bon.transactionId != null && bon.transactionId !== transactionId) {
+    await db.transactions.update(bon.transactionId, { receiptId: null })
+  }
+
+  await db.receipts.update(receiptId, { transactionId, status: 'linked' })
+  await db.transactions.update(transactionId, { receiptId })
+  await db.receiptItems.where('receiptId').equals(receiptId).modify({ transactionId })
+  return { bon, tx }
+}
+
+/**
  * Koppelt bon en transactie aan elkaar en laat `merchantLearning` meekijken:
  * de winkelnaam van de bon is vaak schoner dan de omschrijving van de bank.
  */
 export async function linkToTransaction(receiptId, transactionId) {
-  const { bon, tx } = await db.transaction('rw', db.receipts, db.transactions, db.receiptItems, async () => {
-    const bon = await db.receipts.get(receiptId)
-    if (!bon) throw new Error('Deze bon bestaat niet meer.')
-    const tx = await db.transactions.get(transactionId)
-    if (!tx) throw new Error('Deze transactie bestaat niet meer.')
-
-    // Eén bon per transactie en één transactie per bon: oude koppelingen los.
-    if (tx.receiptId != null && tx.receiptId !== receiptId) {
-      const oud = await db.receipts.get(tx.receiptId)
-      if (oud) await db.receipts.update(oud.id, { transactionId: null, status: statusVoor({ ...oud, transactionId: null }) })
-    }
-    if (bon.transactionId != null && bon.transactionId !== transactionId) {
-      await db.transactions.update(bon.transactionId, { receiptId: null })
-    }
-
-    await db.receipts.update(receiptId, { transactionId, status: 'linked' })
-    await db.transactions.update(transactionId, { receiptId })
-    await db.receiptItems.where('receiptId').equals(receiptId).modify({ transactionId })
-    return { bon, tx }
-  })
+  const { bon, tx } = await db.transaction('rw', db.receipts, db.transactions, db.receiptItems,
+    () => koppelBinnen(receiptId, transactionId))
 
   // Buiten de transactie: een mislukte leerstap mag de koppeling niet terugdraaien.
   if (bon.merchant && tx.category) {
@@ -741,10 +971,13 @@ export function useReceipts({ limit = 200 } = {}) {
     addReceiptFromClipboard,
     addReceiptFromPasteEvent,
     extract: extractReceiptById,
+    canExtract: kanOpnieuwUitlezen,
     linkToTransaction,
     unlink: unlinkReceipt,
     removeReceipt,
     updateItems: updateReceiptItems,
+    addItem: addReceiptItem,
+    removeItem: removeReceiptItem,
     updateFields: updateReceiptFields,
     updateDiscountLink,
     autoLink,

@@ -1,22 +1,33 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { Sheet } from '../ui/Sheet'
 import { euro, fmtDate } from '../../utils/formatters'
 import { RECEIPT_GROUPS, groupColor, groupIcon, groupLabel } from '../../utils/receipts/groups'
 import { netItems } from '../../utils/receipts/discounts'
 import {
+  GEEN_INVOER_MELDING,
   MODEL_OPTIONS,
   RECEIPT_STATUS_LABELS,
+  addReceiptItem,
   extractReceiptById,
+  kanOpnieuwUitlezen,
   receiptErrorMessage,
   removeReceipt,
+  removeReceiptItem,
   unlinkReceipt,
   updateDiscountLink,
+  updateReceiptFields,
   updateReceiptItems,
   useReceipt,
 } from '../../hooks/useReceipts'
 import { db } from '../../db/db'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { LinkTransactionSheet } from './LinkTransactionSheet'
+import { beeldSleutel, useObjectUrls } from './useObjectUrls'
+// Lui geladen: TransactionForm toont zelf een bon-rij die deze viewer opent;
+// een dynamische import knipt die kringloop door (zoals in LinkTransactionSheet).
+const TransactionForm = lazy(() => import('../transactions/TransactionForm').then(m => ({ default: m.TransactionForm })))
+
+const VELD_STIJL = { fontSize: '16px', background: 'var(--color-surface)', color: 'var(--color-text)' }
 
 /* ---------------- kleine bouwstenen ---------------- */
 
@@ -130,10 +141,10 @@ function KortingKoppelSheet({ open, discount, items, onSelect, onClose }) {
 
 /* ---------------- pagina's bekijken ---------------- */
 
-function Paginas({ pages }) {
-  const urls = useMemo(() => (pages ?? []).map(p => URL.createObjectURL(p)), [pages])
+function Paginas({ bon }) {
+  // Stabiel per bon + uitlezing: een correctie laadt de foto's niet opnieuw.
+  const urls = useObjectUrls(bon.pages, beeldSleutel(bon, bon.pages, 'pages'))
   const [zoom, setZoom] = useState(false)
-  useEffect(() => () => urls.forEach(URL.revokeObjectURL), [urls])
 
   if (!urls.length) {
     return (
@@ -169,7 +180,7 @@ function Paginas({ pages }) {
 
 /* ---------------- regel bewerken ---------------- */
 
-function RegelForm({ item, onSave, onCancel }) {
+function RegelForm({ item, onSave, onCancel, onDelete }) {
   const [name, setName] = useState(item.name ?? '')
   const [qty, setQty] = useState(String(item.qty ?? 1))
   const [price, setPrice] = useState(item.price == null ? '' : String(item.price).replace('.', ','))
@@ -218,6 +229,59 @@ function RegelForm({ item, onSave, onCancel }) {
           Annuleer
         </button>
       </div>
+      {onDelete && (
+        <button onClick={onDelete} className="w-full text-red text-xs bg-red-dim rounded-lg py-2">
+          Verwijder deze regel
+        </button>
+      )}
+    </div>
+  )
+}
+
+/* ---------------- kopregel bewerken ---------------- */
+
+function KopForm({ bon, onSave, onCancel }) {
+  const [merchant, setMerchant] = useState(bon.merchant ?? '')
+  const [date, setDate] = useState(bon.date ?? '')
+  const [total, setTotal] = useState(bon.total == null ? '' : String(bon.total).replace('.', ','))
+
+  return (
+    <div className="space-y-2">
+      <input
+        value={merchant}
+        onChange={e => setMerchant(e.target.value)}
+        placeholder="Winkel"
+        aria-label="Winkel"
+        className="w-full rounded-lg px-3 py-2"
+        style={VELD_STIJL}
+      />
+      <div className="flex gap-2">
+        <input
+          type="date"
+          value={date}
+          onChange={e => setDate(e.target.value)}
+          aria-label="Datum"
+          className="flex-1 min-w-0 rounded-lg px-3 py-2"
+          style={VELD_STIJL}
+        />
+        <input
+          value={total}
+          inputMode="decimal"
+          onChange={e => setTotal(e.target.value)}
+          placeholder="Totaal"
+          aria-label="Totaal"
+          className="w-28 rounded-lg px-3 py-2"
+          style={VELD_STIJL}
+        />
+      </div>
+      <div className="flex gap-2">
+        <button onClick={() => onSave({ merchant, date, total })} className="flex-1 btn-accent rounded-xl py-2 text-sm">
+          Klaar
+        </button>
+        <button onClick={onCancel} className="px-4 rounded-xl py-2 text-sm text-muted" style={{ background: 'var(--color-surface)' }}>
+          Annuleer
+        </button>
+      </div>
     </div>
   )
 }
@@ -227,8 +291,11 @@ function RegelForm({ item, onSave, onCancel }) {
 /**
  * Volledige weergave van één bon: pagina's, kopregel met validatie, de regels
  * met corrigeerbare groepen, en onderin koppelen / opnieuw uitlezen / verwijderen.
+ * Winkel, datum en totaal zijn te corrigeren (tik op de kopregel), regels zijn
+ * toe te voegen en te verwijderen; de validatie loopt na elke wijziging opnieuw.
  *
- * Props: receiptId, onClose, onOpenTransaction(tx)?
+ * Props: receiptId, onClose, onOpenTransaction(tx)? — zonder die laatste opent
+ * de viewer de gekoppelde transactie zelf in het transactieformulier.
  */
 export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
   const bon = useReceipt(receiptId)
@@ -238,7 +305,9 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
     undefined,
   )
   const [groepVoor, setGroepVoor] = useState(null)     // index van de regel
-  const [bewerken, setBewerken] = useState(null)       // index van de regel
+  const [bewerken, setBewerken] = useState(null)       // index van de regel, of 'nieuw'
+  const [kopBewerken, setKopBewerken] = useState(false)
+  const [txOpen, setTxOpen] = useState(false)
   const [kortingVoor, setKortingVoor] = useState(null) // index in bon.discounts
   const [linkOpen, setLinkOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
@@ -267,14 +336,17 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
   })
   const losseKortingen = kortingen.map((d, i) => ({ ...d, _index: i })).filter(d => d.itemIndex == null)
 
-  async function schrijfItems(nieuw) {
+  // Elke correctie loopt via één van de hook-functies; die rekenen validatie
+  // en status opnieuw uit.
+  async function probeer(actie) {
     setFout(null)
     try {
-      await updateReceiptItems(receiptId, nieuw)
+      await actie()
     } catch (err) {
       setFout(receiptErrorMessage(err))
     }
   }
+  const schrijfItems = nieuw => probeer(() => updateReceiptItems(receiptId, nieuw))
 
   async function koppelKorting(itemIndex) {
     const discountIndex = kortingVoor
@@ -289,10 +361,15 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
 
   async function opnieuwUitlezen(model) {
     setModelOpen(false)
+    // Opnieuw uitlezen vervangt winkel, datum, totaal en alle regels door wat
+    // het model leest; wat je zelf verbeterde is dan weg.
+    if (bon?.editedAt != null && !window.confirm('Je hebt deze bon zelf aangepast. Opnieuw uitlezen vervangt je aanpassingen door wat de AI leest. Doorgaan?')) return
     setBezig('uitlezen')
     setFout(null)
     try {
-      await extractReceiptById(receiptId, { model })
+      // Niet automatisch koppelen: een bon die je bewust loskoppelde hoort na
+      // opnieuw uitlezen niet stil terug aan dezelfde transactie te hangen.
+      await extractReceiptById(receiptId, { model, autoLink: false })
     } catch (err) {
       setFout(receiptErrorMessage(err))
     }
@@ -307,6 +384,14 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
 
   const kop = [bon.merchant ?? 'Onbekende winkel', bon.date ? fmtDate(bon.date) : null, bon.time]
     .filter(Boolean).join(' · ')
+  const kanUitlezen = kanOpnieuwUitlezen(bon)
+  const bezigMetUitlezen = bezig === 'uitlezen'
+
+  function openTransactie() {
+    if (!tx) return
+    if (onOpenTransaction) onOpenTransaction(tx)
+    else setTxOpen(true)
+  }
 
   return (
     <>
@@ -320,24 +405,35 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
         bodyClassName="pb-4"
       >
         <div className="pt-3 space-y-3">
-          <Paginas pages={bon.pages} />
+          <Paginas bon={bon} />
 
-          {/* Kopregel */}
+          {/* Kopregel: tik om winkel, datum en totaal te corrigeren */}
           <div className="mx-4 rounded-2xl px-4 py-3" style={{ background: 'var(--color-surface-2)' }}>
-            <div className="flex items-center gap-2">
-              <div className="flex-1 min-w-0">
-                <div className="text-sm font-semibold truncate">{kop}</div>
-                <div className="text-[11px] text-muted">
-                  {items.length} {items.length === 1 ? 'regel' : 'regels'}
-                  {kortingen.length > 0 && ` · ${kortingen.length} korting${kortingen.length === 1 ? '' : 'en'}`}
-                  {bon.model && ` · ${bon.model}`}
+            {kopBewerken ? (
+              <KopForm
+                bon={bon}
+                onCancel={() => setKopBewerken(false)}
+                onSave={velden => {
+                  setKopBewerken(false)
+                  probeer(() => updateReceiptFields(receiptId, velden))
+                }}
+              />
+            ) : (
+              <button onClick={() => setKopBewerken(true)} className="w-full flex items-center gap-2 text-left" aria-label="Winkel, datum en totaal bewerken">
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-semibold truncate">{kop} <span className="text-muted font-normal">✏️</span></div>
+                  <div className="text-[11px] text-muted">
+                    {items.length} {items.length === 1 ? 'regel' : 'regels'}
+                    {kortingen.length > 0 && ` · ${kortingen.length} korting${kortingen.length === 1 ? '' : 'en'}`}
+                    {bon.model && ` · ${bon.model}`}
+                  </div>
                 </div>
-              </div>
-              <div className="text-right">
-                <div className="text-base font-bold tabular-nums">{bon.total == null ? '—' : euro(bon.total)}</div>
-                <ValidationBadge receipt={bon} />
-              </div>
-            </div>
+                <div className="text-right">
+                  <div className="text-base font-bold tabular-nums">{bon.total == null ? '—' : euro(bon.total)}</div>
+                  <ValidationBadge receipt={bon} />
+                </div>
+              </button>
+            )}
           </div>
 
           {bon.error && (
@@ -360,6 +456,10 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
                       const lijst = items.map((x, j) => (j === i ? nieuw : x))
                       setBewerken(null)
                       schrijfItems(lijst)
+                    }}
+                    onDelete={() => {
+                      setBewerken(null)
+                      probeer(() => removeReceiptItem(receiptId, i))
                     }}
                   />
                 ) : (
@@ -396,6 +496,22 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
                 )}
               </div>
             ))}
+            <div className="px-3 py-2.5">
+              {bewerken === 'nieuw' ? (
+                <RegelForm
+                  item={{ name: '', qty: 1, price: null, group: 'overig' }}
+                  onCancel={() => setBewerken(null)}
+                  onSave={nieuw => {
+                    setBewerken(null)
+                    probeer(() => addReceiptItem(receiptId, nieuw))
+                  }}
+                />
+              ) : (
+                <button onClick={() => setBewerken('nieuw')} className="w-full text-left text-sm font-semibold text-accent">
+                  + Regel toevoegen
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Losse kortingen (nog niet aan een product gekoppeld) */}
@@ -422,7 +538,8 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
             {bon.transactionId != null ? (
               <div className="card overflow-hidden">
                 <button
-                  onClick={() => tx && onOpenTransaction?.(tx)}
+                  onClick={openTransactie}
+                  disabled={!tx}
                   className="w-full flex items-center gap-3 px-4 py-3 text-left"
                 >
                   <span className="text-xl">🔗</span>
@@ -450,12 +567,17 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
 
             <button
               onClick={() => setModelOpen(true)}
-              disabled={bezig === 'uitlezen'}
+              disabled={bezigMetUitlezen || !kanUitlezen}
               className="w-full rounded-2xl py-3 text-sm disabled:opacity-50"
               style={{ background: 'var(--color-surface-2)' }}
             >
-              {bezig === 'uitlezen' ? 'Bezig met uitlezen…' : 'Opnieuw uitlezen'}
+              {bezigMetUitlezen ? 'Bezig met uitlezen…' : 'Opnieuw uitlezen'}
             </button>
+            {!kanUitlezen && (
+              <p className="text-[11px] text-muted px-1 -mt-1">
+                {GEEN_INVOER_MELDING} (Instellingen → Bon-afbeeldingen bewaren staat uit.)
+              </p>
+            )}
 
             <button onClick={verwijder} className="w-full text-red text-sm bg-red-dim rounded-xl py-2.5">
               Verwijder bon
@@ -512,6 +634,12 @@ export function ReceiptViewer({ receiptId, onClose, onOpenTransaction }) {
           onClose={() => setLinkOpen(false)}
           onLinked={() => setLinkOpen(false)}
         />
+      )}
+
+      {txOpen && tx && (
+        <Suspense fallback={null}>
+          <TransactionForm existing={tx} onClose={() => setTxOpen(false)} />
+        </Suspense>
       )}
     </>
   )

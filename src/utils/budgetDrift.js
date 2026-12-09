@@ -1,5 +1,5 @@
 import { mediaan } from './recurring'
-import { countsInTotals } from './claims'
+import { isSpending, spendingAmount } from './spending'
 
 const pad = n => String(n).padStart(2, '0')
 
@@ -27,6 +27,9 @@ export function budgetVoorstel(medianeUitgave) {
  * Vergelijkt per uitgavecategorie met budget het mediane maandbedrag over de
  * meegegeven maanden met dat budget.
  *
+ * Wat meetelt is precies wat het dashboard telt (utils/spending.js): een
+ * retour of deeldeclaratie verlaagt de maand, overboekingen tellen niet.
+ *
  * Maanden zonder uitgave tellen als 0 mee, anders zou een categorie waarin je
  * maar af en toe iets uitgeeft een veel te hoge mediaan krijgen.
  * Gearchiveerde categorieen en categorieen zonder budget doen niet mee.
@@ -37,17 +40,15 @@ export function berekenDrift(txs, categories, { maanden, transferKey = null } = 
   const kandidaten = (categories ?? []).filter(c => !c.archived && c.type === 'expense' && (c.budget ?? 0) > 0)
   const inVenster = new Set(maanden)
   const perCat = new Map(kandidaten.map(c => [c.key, new Map(maanden.map(m => [m, 0]))]))
+  const catMap = Object.fromEntries((categories ?? []).map(c => [c.key, c]))
 
   for (const tx of txs ?? []) {
-    // Alleen eigen afschrijvingen: geen bijschrijvingen, geen lopende
-    // declaraties of hun uitbetaling, en niet de overboekingscategorie.
-    if (tx.type !== 'debit' || !countsInTotals(tx)) continue
-    if (transferKey && tx.category === transferKey) continue
+    if (!isSpending(tx, catMap, transferKey)) continue
     const ym = tx.date.slice(0, 7)
     if (!inVenster.has(ym)) continue
     const rij = perCat.get(tx.category)
     if (!rij) continue
-    rij.set(ym, rij.get(ym) + tx.amount)
+    rij.set(ym, rij.get(ym) + spendingAmount(tx, catMap, transferKey))
   }
 
   return kandidaten.map(c => {

@@ -1,21 +1,25 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
-import { isCountedExpense } from '../../utils/claims'
+import { isSpending, spendingAmount } from '../../utils/spending'
+import { useCategories } from '../../hooks/useCategories'
+import { useToday } from '../../hooks/useToday'
 import { euro } from '../../utils/formatters'
 
 export function StreaksChart({ year, month }) {
   const prefix = `${year}-${String(month).padStart(2, '0')}`
   const daysInMonth = new Date(year, month, 0).getDate()
-  const now = new Date()
-  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1
-  const todayDay = isCurrentMonth ? now.getDate() : daysInMonth
+  const today = useToday()
+  const isCurrentMonth = year === today.year && month === today.month
+  const todayDay = isCurrentMonth ? today.day : daysInMonth
+  const { catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
 
   const txs = useLiveQuery(
     () => db.transactions
       .where('date').startsWith(prefix)
-      .filter(t => isCountedExpense(t) && t.category !== 'bankoverschrijving')
+      .filter(t => isSpending(t, catMap, transferKey))
       .toArray(),
-    [prefix]
+    [prefix, catMap, transferKey]
   )
 
   if (!txs) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
@@ -26,7 +30,7 @@ export function StreaksChart({ year, month }) {
   for (const tx of txs) {
     const day = parseInt(tx.date.slice(8, 10), 10)
     if (day >= 1 && day <= daysInMonth) {
-      daySpend[day] += tx.amount
+      daySpend[day] += spendingAmount(tx, catMap, transferKey)
       dayCount[day]++
     }
   }
@@ -59,7 +63,7 @@ export function StreaksChart({ year, month }) {
   currentSpendStreak = tempSpend
   currentNoSpendStreak = tempNoSpend
 
-  const avgPerSpendDay = totalSpendDays > 0 ? Math.round(txs.reduce((s, t) => s + t.amount, 0) / totalSpendDays) : 0
+  const avgPerSpendDay = totalSpendDays > 0 ? Math.round(daySpend.slice(1, todayDay + 1).filter(v => v > 0).reduce((s, v) => s + v, 0) / totalSpendDays) : 0
 
   return (
     <div>
@@ -151,7 +155,7 @@ export function StreaksChart({ year, month }) {
         </div>
         <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--color-border)' }}>
           <span className="text-sm" style={{ color: 'var(--color-text)' }}>Duurste dag</span>
-          <span className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>Dag {biggestDay.day} · {euro(biggestDay.amount)}</span>
+          <span className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>{biggestDay.day ? `Dag ${biggestDay.day} · ${euro(biggestDay.amount)}` : '—'}</span>
         </div>
         <div className="flex items-center justify-between px-4 py-3">
           <span className="text-sm" style={{ color: 'var(--color-text)' }}>Transacties</span>

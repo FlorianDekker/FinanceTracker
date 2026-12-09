@@ -110,8 +110,73 @@ ok('mediaan: oneven het middelste, even het gemiddelde van de twee middelste')
   assert.equal(betaald[0].gemist, false, 'wel betaald = niet gemist')
 
   const opgezegd = detecteerVasteLasten(txs, { maand: '2026-09', today: '2026-09-20' })
-  assert.equal(opgezegd[0].gemist, false, 'maanden stil = opgezegd, geen eeuwige waarschuwing')
+  assert.equal(opgezegd.length, 0, 'maanden stil = opgezegd: de post vervalt helemaal')
   ok('gemist: pas na de gebruikelijke dag + 5 dagen, en niet voor opgezegde posten')
+}
+
+/* ---------------- interval en verval (review) ---------------- */
+{
+  const { vasteLastenTotalen, bepaalInterval, vervalDagen, leesVenster } = await import(`${SRC}/utils/recurring.js`)
+  assert.equal(bepaalInterval(['2026-01', '2026-02', '2026-03']), 1)
+  assert.equal(bepaalInterval(['2026-01', '2026-02', '2026-04', '2026-05']), 1, 'één overgeslagen maand blijft maandelijks')
+  assert.equal(bepaalInterval(['2026-02', '2026-05', '2026-08']), 3)
+  assert.equal(bepaalInterval(['2025-01', '2026-01']), 12)
+  assert.equal(bepaalInterval(['2023-01', '2026-01']), null, 'drie jaar ertussen is geen ritme')
+  assert.equal(vervalDagen(1), 70)
+  assert.deepEqual(leesVenster('2026-11'), { van: '2024-10-01', tot: '2026-11-31' })
+  ok('interval uit de tussenpozen; maandpost vervalt na 70 dagen')
+
+  // Het voorbeeld uit de review, bekeken op 20 november 2026.
+  const txs = [
+    tx('2024-01-05', 12, { note: 'Netflix' }), tx('2024-02-05', 12, { note: 'Netflix' }),
+    tx('2025-01-10', 600, { subcategory: 'zorgverzekering', note: 'Jaarpremie' }),
+    tx('2026-01-10', 600, { subcategory: 'zorgverzekering', note: 'Jaarpremie' }),
+    tx('2026-10-03', 10, { note: 'Spotify' }), tx('2026-11-03', 10, { note: 'Spotify' }),
+  ]
+  const posten = detecteerVasteLasten(txs, { maand: '2026-11', today: '2026-11-20' })
+  assert.equal(vind(posten, 'netflix'), undefined, 'Netflix is sinds feb 2024 opgezegd')
+  const premie = vind(posten, 'jaarpremie')
+  assert.equal(premie.interval, 12)
+  assert.equal(premie.perJaar, 600, 'niet €7.200')
+  assert.equal(premie.perMaand, 50)
+  assert.equal(premie.verwacht, false, 'een jaarpost valt in januari, niet in november')
+  assert.equal(premie.gemist, false)
+  assert.equal(premie.volgende, '2027-01')
+  const t = vasteLastenTotalen(posten)
+  assert.equal(t.openTotaal, 0, 'niet €612')
+  assert.equal(t.maandTotaal, 60, 'Spotify €10 + jaarpremie €50/mnd, niet €622')
+  assert.equal(t.jaarTotaal, 720)
+
+  // In januari 2027 is de jaarpremie wél verwacht en (nog) open.
+  const jan = vasteLastenTotalen(detecteerVasteLasten(txs, { maand: '2027-01', today: '2027-01-02' }))
+  assert.equal(jan.open.map(p => p.amount).join(','), '600,10', 'jaarpremie verwacht; Spotify (60 dagen stil) ook nog')
+  assert.equal(jan.openTotaal, 610)
+  ok('review-scenario: opgezegde post valt weg, jaarpremie telt als €50/mnd en alleen in januari')
+}
+
+{
+  const kwartaal = [
+    tx('2026-02-15', 90, { note: 'Waterschap' }), tx('2026-05-15', 90, { note: 'Waterschap' }), tx('2026-08-15', 90, { note: 'Waterschap' }),
+  ]
+  const okt = detecteerVasteLasten(kwartaal, { maand: '2026-10', today: '2026-10-25' })
+  assert.equal(okt[0].interval, 3)
+  assert.equal(okt[0].verwacht, false)
+  assert.equal(okt[0].gemist, false, 'tussenmaand van een kwartaalpost is niet gemist')
+  assert.equal(okt[0].perJaar, 360)
+  const nov = detecteerVasteLasten(kwartaal, { maand: '2026-11', today: '2026-11-25' })
+  assert.equal(nov[0].verwacht, true)
+  assert.equal(nov[0].gemist, true, 'in november wel: dag 15 + 5 is voorbij')
+  ok('kwartaalpost: alleen in de maand van zijn ritme verwacht')
+}
+
+{
+  // Een maand in het verleden bekijken: latere betalingen tellen niet mee.
+  const txs = [tx('2026-01-10', 10, { note: 'Spotify' }), tx('2026-02-10', 10, { note: 'Spotify' }), tx('2026-03-10', 12, { note: 'Spotify' })]
+  const feb = detecteerVasteLasten(txs, { maand: '2026-02', today: '2026-11-20' })
+  assert.equal(feb.length, 1, 'in februari was hij actief')
+  assert.equal(feb[0].paid, true)
+  assert.equal(feb[0].verhoogd, false, 'de stijging van maart bestond toen nog niet')
+  ok('een maand in het verleden kijkt zoals het toen was')
 }
 
 /* ---------------- uitsluitingen ---------------- */

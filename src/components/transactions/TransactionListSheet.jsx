@@ -106,7 +106,7 @@ export function TransactionListSheet({
       </Sheet>
 
       {editing && <TransactionForm existing={editing} onClose={() => setEditing(null)} />}
-      {viewerId != null && <ReceiptViewer receiptId={viewerId} onClose={() => setViewerId(null)} />}
+      {viewerId != null && <ReceiptViewer key={viewerId} receiptId={viewerId} onClose={() => setViewerId(null)} />}
     </>
   )
 }
