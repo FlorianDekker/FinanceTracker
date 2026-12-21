@@ -341,7 +341,7 @@ const historyKey = ev => `${ev.merchantKey}|${ev.timestamp}|${ev.category}`
 const ruleKey = rule => `${(rule.keywords ?? []).join(',')}|${rule.category}|${rule.subcategory ?? ''}`
 const batchKey = batch => `${batch.name ?? ''}|${batch.createdAt ?? ''}`
 // Dezelfde winkel, dezelfde dag, hetzelfde totaal = dezelfde bon.
-const receiptKey = r => `${r.merchantKey ?? ''}|${r.date ?? ''}|${r.total ?? ''}`
+const receiptKey = r => r.ahId ? `ah|${r.ahId}` : `${r.merchantKey ?? ''}|${r.date ?? ''}|${r.total ?? ''}`
 // Dezelfde naam en dezelfde periode = dezelfde vakantie.
 const tripKey = t => `${t.name ?? ''}|${t.from ?? ''}|${t.to ?? ''}`
 // Een Splitser-regel binnen een vakantie: datum + omschrijving + bedrag.

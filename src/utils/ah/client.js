@@ -14,6 +14,9 @@ export const AH_CLIENT_ID = 'appie-ios'
 export const AH_LOGIN_URL = 'https://login.ah.nl/login?client_id=appie-ios&response_type=code&redirect_uri=appie://login-exit'
 
 const TIMEOUT_MS = 30_000
+// Verversen krijgt meer tijd: AH trekt het oude refresh-token in zodra het nieuwe is uitgegeven, dus
+// een antwoord dat we zelf afbreken kost een nieuwe login.
+const TIMEOUT_VERVERSEN_MS = 90_000
 // Een token dat bijna verloopt nu al verversen, zodat het niet halverwege een reeks verzoeken ophoudt.
 const MARGE_MS = 60_000
 
@@ -83,10 +86,10 @@ async function bewaarTokens(data, nu = Date.now()) {
   return tokens
 }
 
-async function post(proxyUrl, pad, body, token = null) {
+async function post(proxyUrl, pad, body, token = null, timeoutMs = TIMEOUT_MS) {
   if (!proxyUrl) throw new AhError('config', 'Er is nog geen doorgeefluik ingesteld.')
   const stop = new AbortController()
-  const timer = setTimeout(() => stop.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => stop.abort(), timeoutMs)
   let antwoord
   try {
     antwoord = await fetch(proxyUrl + pad, {
@@ -103,7 +106,7 @@ async function post(proxyUrl, pad, body, token = null) {
   let data = null
   try { data = await antwoord.json() } catch { /* geen JSON: hieronder afgehandeld op status */ }
   if (antwoord.status === 401) throw new AhError('auth', 'AH weigert de login. Log opnieuw in.', 401)
-  if (antwoord.status === 403) throw new AhError('config', 'Het doorgeefluik weigert deze app. Controleer ALLOWED_ORIGINS.', 403)
+  if (antwoord.status === 403) throw new AhError('server', 'AH weigert het doorgeefluik (403). Dat ligt niet aan je login of je instellingen.', 403)
   if (!antwoord.ok || data == null) throw new AhError('server', `AH gaf een fout (${antwoord.status}).`, antwoord.status)
   return data
 }
@@ -136,7 +139,7 @@ export async function geldigToken({ nu = Date.now(), forceer = false } = {}) {
   if (!forceer && tokens.accessToken && tokens.expiresAt - MARGE_MS > nu) return tokens.accessToken
   verversing ??= (async () => {
     try {
-      const data = await post(proxyUrl, '/mobile-auth/v1/auth/token/refresh', { clientId: AH_CLIENT_ID, refreshToken: tokens.refreshToken })
+      const data = await post(proxyUrl, '/mobile-auth/v1/auth/token/refresh', { clientId: AH_CLIENT_ID, refreshToken: tokens.refreshToken }, null, TIMEOUT_VERVERSEN_MS)
       return (await bewaarTokens(data, nu)).accessToken
     } finally {
       verversing = null
@@ -207,8 +210,12 @@ export async function zetNummersOm(kassaNummers) {
   return uit
 }
 
-/** Webshopnummers → { title, brand, size, category }. Een onbekend product ontbreekt in het resultaat. */
-export async function haalProducten(webNummers) {
+/**
+ * Webshopnummers → { title, brand, size, category }. Een onbekend product ontbreekt in het resultaat.
+ * Nummers waarvan het opzoeken zelf mislukte komen in `mislukt`, zodat de aanroeper "bestaat niet"
+ * en "nu even niet gelukt" uit elkaar kan houden.
+ */
+export async function haalProducten(webNummers, { mislukt = new Set() } = {}) {
   const uit = {}
   for (const deel of stukken(alleenGetallen(webNummers), 25)) {
     const query = `query P { ${deel.map((n, i) => `p${i}: product(id: ${n}) { id title brand salesUnitSize category }`).join(' ')} }`
@@ -218,6 +225,7 @@ export async function haalProducten(webNummers) {
     } catch (err) {
       // Productnamen zijn een aanvulling: zonder blijft de bonnaam staan. Een loginfout wel doorgeven.
       if (err instanceof AhError && err.soort === 'auth') throw err
+      deel.forEach(n => mislukt.add(n))
       continue
     }
     deel.forEach((n, i) => {

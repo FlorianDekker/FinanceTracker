@@ -918,7 +918,8 @@ export async function unlinkReceipt(receiptId) {
     const bon = await db.receipts.get(receiptId)
     if (!bon) return false
     if (bon.transactionId != null) await db.transactions.update(bon.transactionId, { receiptId: null })
-    await db.receipts.update(receiptId, { transactionId: null, status: statusVoor({ ...bon, transactionId: null }) })
+    // `handmatigLos`: het automatisch koppelen van AH-bonnen (utils/ah/sync.js) laat deze bon met rust.
+    await db.receipts.update(receiptId, { transactionId: null, status: statusVoor({ ...bon, transactionId: null }), handmatigLos: true })
     await db.receiptItems.where('receiptId').equals(receiptId).modify({ transactionId: null })
     return true
   })

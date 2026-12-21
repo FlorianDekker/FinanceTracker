@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AH_LOGIN_URL, AhError, getAhConfig, loginMetCode, ontkoppelAh, setAhProxyUrl } from '../../utils/ah/client'
-import { ahResultaatTekst, getAhSyncState, setAhVanaf, standaardVanaf, syncAhBonnen } from '../../utils/ah/sync'
+import { ahResultaatTekst, getAhSyncState, setAhVanaf, standaardVanaf, syncAhBonnen, wisAhFout } from '../../utils/ah/sync'
 import { fmtDate, fmtTimestamp } from '../../utils/formatters'
 
 const veld = { fontSize: '16px', background: 'var(--color-surface-2)', color: 'var(--color-text)' }
@@ -47,6 +47,7 @@ export function AhCard({ onStatus }) {
     setBezig('login')
     try {
       await loginMetCode(code)
+      await wisAhFout()
       setCode('')
       onStatus?.({ success: 'Ingelogd bij AH. Tik op “Nu ophalen” voor je bonnen.' })
     } catch (err) {
@@ -61,7 +62,7 @@ export function AhCard({ onStatus }) {
     setVoortgang(null)
     try {
       if (vanaf && vanaf !== opgeslagenVanaf) await setAhVanaf(vanaf)
-      const r = await syncAhBonnen({ onVoortgang: (klaar, totaal) => setVoortgang({ klaar, totaal }) })
+      const r = await syncAhBonnen({ opnieuw: true, onVoortgang: (klaar, totaal) => setVoortgang({ klaar, totaal }) })
       onStatus?.({ success: ahResultaatTekst(r) })
     } catch (err) {
       melding(err)
@@ -78,19 +79,22 @@ export function AhCard({ onStatus }) {
   }
 
   const heeftProxy = Boolean(config.proxyUrl)
+  // AH heeft de login ingetrokken: het inlogveld weer tonen, ook al staat er nog een oud token.
+  const loginVerlopen = config.gekoppeld && staat?.lastErrorSoort === 'auth'
+  const toonLogin = !config.gekoppeld || loginVerlopen
 
   return (
     <section className="px-4 pt-4 pb-2">
       <div className="flex items-baseline justify-between mb-2">
         <h2 className="text-sm font-semibold">Albert Heijn</h2>
-        <span className={`text-xs font-semibold ${config.gekoppeld ? 'text-green' : 'text-muted'}`}>
-          {config.gekoppeld ? '✓ Gekoppeld' : 'Niet gekoppeld'}
+        <span className={`text-xs font-semibold ${loginVerlopen ? 'text-red' : config.gekoppeld ? 'text-green' : 'text-muted'}`}>
+          {loginVerlopen ? 'Opnieuw inloggen' : config.gekoppeld ? '✓ Gekoppeld' : 'Niet gekoppeld'}
         </span>
       </div>
       <div className="card divide-y divide-border overflow-hidden">
         <div className="px-4 py-3 text-xs text-muted">
-          Haalt je kassabonnen uit de AH-app op, met het product per regel, en koppelt elke bon aan de uitgave met
-          hetzelfde bedrag. Werkt alleen voor aankopen met je bonuskaart. Dit is geen officiële koppeling: AH kan hem
+          Haalt je kassabonnen uit de AH-app op, met het product per regel, en koppelt elke bon aan de uitgave bij Albert Heijn
+          met hetzelfde gepinde bedrag, zodra die in de app staat. Werkt alleen voor aankopen met je bonuskaart. Dit is geen officiële koppeling: AH kan hem
           zonder aankondiging laten stoppen.
         </div>
 
@@ -117,9 +121,9 @@ export function AhCard({ onStatus }) {
         </div>
 
         {/* Stap 2: inloggen */}
-        {!config.gekoppeld && (
+        {toonLogin && (
           <div className="px-4 py-3">
-            <div className="text-sm mb-1">2. Inloggen</div>
+            <div className="text-sm mb-1">{loginVerlopen ? 'Opnieuw inloggen' : '2. Inloggen'}</div>
             <ol className="text-[11px] text-muted mb-2 list-decimal pl-4 space-y-0.5">
               <li>Open op een computer de inlogpagina van AH met DevTools open (F12 → Network) en log in.</li>
               <li>De pagina blijft hangen. Zoek het verzoek <span className="font-mono">ingelogd?_rsc=…</span> en kopieer uit het antwoord de regel met <span className="font-mono">appie://login-exit?code=…</span></li>

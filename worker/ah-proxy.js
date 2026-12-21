@@ -27,6 +27,16 @@ const AH_HEADERS = {
 
 const MAX_BODY = 64 * 1024
 
+// De vier vragen die de app stelt (src/utils/ah/client.js). Al het andere, en alles wat iets
+// wijzigt, komt er niet door.
+const VRAGEN = /^\s*query\s+(FetchPosReceipts|FetchReceipt|Convert|P)\b/
+
+function graphqlToegestaan(body) {
+  let vraag
+  try { vraag = JSON.parse(body)?.query } catch { return false }
+  return typeof vraag === 'string' && VRAGEN.test(vraag) && !/\b(mutation|subscription)\b/.test(vraag)
+}
+
 /** De herkomsten die mogen aankloppen: `ALLOWED_ORIGINS` in wrangler.toml, komma-gescheiden. */
 export function toegestaneHerkomsten(env) {
   return String(env?.ALLOWED_ORIGINS ?? '')
@@ -73,6 +83,7 @@ export async function handle(request, env, fetchImpl = fetch) {
 
   const body = await request.text()
   if (body.length > MAX_BODY) return json(413, { fout: 'Verzoek te groot.' }, kop)
+  if (pad === '/graphql' && !graphqlToegestaan(body)) return json(400, { fout: 'Deze vraag is niet toegestaan.' }, kop)
 
   const headers = { ...AH_HEADERS }
   const auth = request.headers.get('Authorization')

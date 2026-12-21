@@ -1,7 +1,7 @@
 # AH-kassabonnen automatisch ophalen
 
 De app haalt je kassabonnen uit de AH-app op, met het product per regel, en koppelt elke bon aan de
-uitgave met hetzelfde bedrag. Daarna gaat het vanzelf: bij het openen van de app, hooguit eens per
+uitgave bij Albert Heijn met hetzelfde gepinde bedrag. Daarna gaat het vanzelf: bij het openen van de app, hooguit eens per
 zes uur.
 
 Dit is geen officiële koppeling. De app praat met de server achter de AH-app (`api.ah.nl`); AH kan
@@ -18,14 +18,25 @@ dat zonder aankondiging veranderen of blokkeren. Alleen aankopen met je bonuskaa
 
 Bij elk verzoek gaan je token en het antwoord van AH door je eigen doorgeefluik bij Cloudflare. Dat
 bewaart en logt niets (`[observability] enabled = false`), maar het is wel een derde partij waar het
-verkeer langs loopt. `npm run check:repo` weigert tokens en tokenbestanden in de repo.
+verkeer langs loopt. `npm run check:repo` weigert bestanden met "token" in de naam (`*token*.json`);
+de inhoud van een AH-token herkent de scan niet, dus zet zo'n token nooit in een ander bestand.
+
+Twee dingen die bij deze opzet horen en die je moet weten:
+
+- **Alles onder `floriandekker.github.io` deelt één opslag.** Een andere GitHub Pages-site onder
+  hetzelfde account kan de database van FinanceTracker lezen, met je AH-login en je financiële
+  gegevens erin, en komt ook door de controle van het doorgeefluik. Zet onder dit account dus geen
+  site met code van anderen. De echte oplossing is een eigen (sub)domein voor FinanceTracker.
+- **Het doorgeefluik is geen slot.** De controle op herkomst houdt browsers tegen, geen programma dat
+  de herkomst zelf invult. Wie het adres kent kan er met een eigen AH-login de vier leesvragen van de
+  app mee stellen. Jouw gegevens krijgt hij daar niet mee: die zitten achter jouw login.
 
 ## Waarom een doorgeefluik
 
 AH weigert verzoeken die uit een browser komen (403 zodra er een herkomst meegestuurd wordt; getest
 op 21 december 2026). FinanceTracker draait in de browser, dus er moet iets tussen dat het verzoek
-doorstuurt. Dat is `worker/ah-proxy.js`: het laat alleen jouw app toe, alleen `POST`, en alleen de
-drie paden die de app nodig heeft.
+doorstuurt. Dat is `worker/ah-proxy.js`: het laat alleen jouw app toe, alleen `POST`, alleen de
+drie paden die de app nodig heeft, en op `/graphql` alleen de vier leesvragen van de app.
 
 ## Eenmalig instellen
 
@@ -38,6 +49,12 @@ cd worker
 npx wrangler login
 npx wrangler deploy
 ```
+
+Lukt wrangler niet (een werklaptop blokkeert soms de programma's die het nodig heeft), dan kan het
+ook via de website: dash.cloudflare.com → Workers & Pages → Create application → Hello World, naam
+`ft-ah`; plak daarna bij Edit code de inhoud van `worker/ah-proxy.js` en zet bij Settings →
+Variables and Secrets de tekstvariabele `ALLOWED_ORIGINS` op `https://floriandekker.github.io`.
+Verandert `worker/ah-proxy.js` later, dan plak je de nieuwe versie er opnieuw in.
 
 Wrangler toont daarna het adres, in de vorm `https://ft-ah.<jouw-account>.workers.dev`. Dat adres
 hoort niet in de repo; je vult het alleen in de app in.
@@ -79,11 +96,18 @@ bonnen op; zijn er meer, dan meldt de app dat en haal je nog een keer op.
   Overig, omdat de app daar geen eigen groep voor heeft. Een groep die je zelf aanpast wordt
   onthouden, net als bij andere bonnen.
 - **Statiegeld:** een eigen regel per product met statiegeld, zodat de bon optelt tot het totaal.
-- **Koppelen:** aan de uitgave met exact hetzelfde bedrag binnen drie dagen, als er precies één is.
-  Betaalde ingeleverd statiegeld een deel, dan telt het gepinde bedrag. Is er geen of meer dan één
-  kandidaat, dan blijft de bon los staan en koppel je hem zelf.
-- **Dubbel voorkomen:** staat er al een bon met dezelfde datum en hetzelfde totaal (bijvoorbeeld
-  eerder gedeeld als pdf), dan wordt de AH-bon overgeslagen. Een bon die je verwijdert komt niet terug.
+- **Koppelen:** aan de uitgave bij Albert Heijn (herkend aan "Albert Heijn" of "AH" in de
+  omschrijving) met exact het gepinde bedrag binnen drie dagen, als er precies één is. Betaalde
+  ingeleverd statiegeld een deel, dan telt alleen wat er gepind is. Is er niet gepind (contant,
+  cadeaukaart), dan blijft de bon los. De bon is er meestal eerder dan de bankregel: bij elke ronde
+  en bij het openen van de app probeert de app losse AH-bonnen opnieuw. Een bon die je zelf losmaakt
+  blijft los.
+- **Dubbel voorkomen:** staat er al een bon van Albert Heijn met dezelfde datum en hetzelfde totaal
+  die langs een andere weg binnenkwam (bijvoorbeeld gedeeld als pdf), dan wordt de AH-bon
+  overgeslagen. Bonnen uit de AH-app herkent de app aan hun nummer. Een bon die je verwijdert komt
+  niet terug.
+- **Als iets mislukt:** geeft AH voor een bon even geen inhoud, dan telt de app die als niet gelukt
+  en probeert het de volgende ronde opnieuw. Hetzelfde geldt voor productnamen.
 
 ## Getest op 21 december 2026
 
@@ -91,10 +115,13 @@ Met de code van de app, het doorgeefluik lokaal gedraaid en de echte AH-server: 
 jaar opgehaald in 18 seconden, alle 90 tellen op tot het totaal, 524 van de 525 productregels kregen
 de volledige naam.
 
+Het doorgeefluik bij Cloudflare is dezelfde dag getest: de bonnenlijst komt door (AH accepteert
+verzoeken vanaf Cloudflare), een vreemde herkomst krijgt 403.
+
 Niet getest:
 
-- Het doorgeefluik bij Cloudflare zelf. Het kan zijn dat AH verzoeken vanaf Cloudflare weigert; dan
-  werkt deze route niet en is een andere plek voor het doorgeefluik nodig.
+- Hoe AH andere betaalwijzen dan pinnen en ingeleverd statiegeld noemt (creditcard, cadeaukaart).
+  Staat er een andere naam dan `PINNEN`, dan koppelt de bon niet vanzelf.
 - Inloggen met een code via de app (de proef gebruikte een bestaande login) en hoe lang een code
   geldig blijft.
 - Verversen van het token tegen de echte server.

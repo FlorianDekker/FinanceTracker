@@ -42,7 +42,7 @@ tests/receipts/.render/
 # Cloudflare Worker: lokale instellingen en geheimen
 .wrangler/
 .dev.vars
-tokens.json
+*token*.json
 
 # Claude Code: tijdelijke worktrees en lokale instellingen
 .claude/
