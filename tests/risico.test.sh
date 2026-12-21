@@ -23,6 +23,8 @@ verwacht hoog   src/utils/parsers/abn.js
 verwacht hoog   src/utils/parsers.js
 verwacht hoog   src/utils/balanceChain.js
 verwacht hoog   public/sw-share.js
+verwacht hoog   src/utils/ah/client.js
+verwacht hoog   worker/ah-proxy.js
 verwacht hoog   vite.config.js
 verwacht hoog   .github/workflows/ci.yml
 verwacht hoog   .githooks/pre-commit

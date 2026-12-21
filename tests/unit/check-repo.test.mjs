@@ -38,7 +38,7 @@ t('tokens en sleutels worden herkend', () => {
 })
 
 t('back-ups, bankexports en sleutelbestanden mogen niet gevolgd worden', () => {
-  for (const naam of ['financetracker-backup-2026-11-30.json', 'data/Transactions2026.csv', '.env', '.env.local', 'together.key', 'sub/id_rsa'])
+  for (const naam of ['financetracker-backup-2026-11-30.json', 'data/Transactions2026.csv', '.env', '.env.local', 'together.key', 'sub/id_rsa', 'tokens.json', 'worker/.dev.vars'])
     assert.ok(VERBODEN_NAAM.test(naam), naam)
   for (const naam of ['package.json', 'src/utils/backup.js', 'docs/voorbeelden/splitser-brugge.txt', 'tests/unit/key.test.mjs'])
     assert.ok(!VERBODEN_NAAM.test(naam), naam)

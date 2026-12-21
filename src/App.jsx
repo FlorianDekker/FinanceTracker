@@ -7,6 +7,7 @@ import { DashboardPage } from './pages/DashboardPage'
 import { MonthProvider } from './hooks/useMonth'
 import { CategoriesProvider } from './hooks/useCategories'
 import { ToastProvider } from './hooks/useToast'
+import { AhAutoSync } from './components/AhAutoSync'
 import { applyAccentColor, applySheetMargin, DEFAULT_SHEET_MARGIN } from './utils/theme'
 
 const BASENAME = '/FinanceTracker'
@@ -93,6 +94,7 @@ export default function App() {
 
   return (
     <ToastProvider>
+      <AhAutoSync />
       <BrowserRouter basename={BASENAME}>
         <CategoriesProvider>
           <MonthProvider>

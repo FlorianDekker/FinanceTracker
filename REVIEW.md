@@ -8,7 +8,7 @@ waarvan ze een pad raakt.
 
 | Risico | Paden | Review vóór de merge |
 |---|---|---|
-| Hoog | `src/db/`, `src/utils/backup.js`, `importHelpers.js`, `parsers.js`, `parsers/`, `balance.js`, `balanceChain.js`, `healthCheck.js`, `public/sw-share.js`, `vite.config.js`, `.github/`, `.githooks/` | Review met Opus op de pull request. Florian leest elke bevinding. Vóór de deploy een back-up uit de app, daarna uitproberen op de telefoon. |
+| Hoog | `src/db/`, `src/utils/backup.js`, `importHelpers.js`, `parsers.js`, `parsers/`, `balance.js`, `balanceChain.js`, `healthCheck.js`, `src/utils/ah/`, `worker/`, `public/sw-share.js`, `vite.config.js`, `.github/`, `.githooks/` | Review met Opus op de pull request. Florian leest elke bevinding. Vóór de deploy een back-up uit de app, daarna uitproberen op de telefoon. |
 | Middel | de rest van `src/`, `tests/`, `public/`, `package.json`, `package-lock.json`, configuratie | Review met Opus op de pull request. |
 | Laag | `docs/`, `legacy/`, `*.md` | Geen review; de tests volstaan. |
 
@@ -32,6 +32,8 @@ de service worker of de build bereikt de telefoon vanzelf bij de volgende update
 - **Saldo:** blijft de ketencontrole (`balanceChain.js`) kloppen met wat de wijziging opslaat?
 - **Stille fouten:** een `catch` zonder melding aan de gebruiker in een pad dat data schrijft is een
   bevinding.
+- **AH-koppeling:** de logintokens staan alleen in `ahTokens` (geheim, niet in back-ups) en gaan
+  alleen naar het ingestelde doorgeefluik. Geen token in een logregel, foutmelding of URL.
 - **Privacy:** de repo is openbaar. Geen echte transacties, namen, rekeningnummers of sleutels in
   code, tests, voorbeelden of logregels.
 - **Tests:** de unit-tests dekken de rekenlogica en de database, niet de schermen. Zeg erbij wat ze

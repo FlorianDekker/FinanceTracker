@@ -23,14 +23,14 @@ export const LAST_BACKUP_KEY = 'lastBackupAt'
 export const BACKUP_REMINDER_DAYS = 30
 
 /**
- * Instellingen waarvan de sleutel met 'ai' begint of 'apikey' bevat gaan NOOIT
- * mee in een backup. Daar komt vanaf Fase 5 de API-key van de bonnetjes-AI in
+ * Instellingen waarvan de sleutel met 'ai' begint of 'apikey' of 'token' bevat
+ * (de AI-sleutel, de AH-login) gaan NOOIT mee in een backup. Daar komt vanaf Fase 5 de API-key van de bonnetjes-AI in
  * te staan; een backup moet je veilig kunnen delen of in iCloud kunnen zetten.
  * Ook bij terugzetten worden zulke sleutels genegeerd.
  */
 export function isSecretSettingKey(key) {
   const k = String(key ?? '').toLowerCase()
-  return k.startsWith('ai') || k.includes('apikey')
+  return k.startsWith('ai') || k.includes('apikey') || k.includes('token')
 }
 
 /* ------------------------------------------------------------------ *

@@ -9,8 +9,8 @@ bestanden=$(cat)
 
 # Hoog: alles waar een fout data kost of bedragen verschuift zonder dat het opvalt (database,
 # back-up, import en bankparsers, saldo), de service worker, en alles waarmee gebouwd,
-# gepubliceerd of gecontroleerd wordt.
-hoog='^(src/db/|src/utils/(backup|importHelpers|balance|balanceChain|healthCheck|parsers)\.js$|src/utils/parsers/|public/sw-share\.js$|vite\.config\.js$|\.github/|\.githooks/)'
+# gepubliceerd of gecontroleerd wordt. Ook de AH-koppeling: daar gaan logintokens doorheen.
+hoog='^(src/db/|src/utils/ah/|worker/|src/utils/(backup|importHelpers|balance|balanceChain|healthCheck|parsers)\.js$|src/utils/parsers/|public/sw-share\.js$|vite\.config\.js$|\.github/|\.githooks/)'
 # Middel: de rest van de code, de tests en de afhankelijkheden.
 middel='^(src/|tests/|public/|package(-lock)?\.json$|index\.html$|[a-z]+\.config\.js$|\.npmrc$)'
 

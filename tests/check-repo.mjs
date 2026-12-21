@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 // Bestandsnamen die nooit gevolgd mogen worden.
-export const VERBODEN_NAAM = /(^|\/)(\.env(\..*)?|.*\.(pfx|pem|p12|key)|id_rsa|id_ed25519|financetracker-backup.*\.json|Transactions.*\.csv|Dictionary.*\.json)$/i
+export const VERBODEN_NAAM = /(^|\/)(\.env(\..*)?|.*\.(pfx|pem|p12|key)|id_rsa|id_ed25519|tokens\.json|\.dev\.vars|financetracker-backup.*\.json|Transactions.*\.csv|Dictionary.*\.json)$/i
 
 // Patronen in de inhoud.
 const PATRONEN = {
