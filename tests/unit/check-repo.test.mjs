@@ -34,6 +34,8 @@ t('tokens en sleutels worden herkend', () => {
   const lang = 'a1B2c3D4e5'.repeat(4)
   assert.equal(scanTekst('a.js', `x = "${'ghp' + '_' + lang}"`).length, 1)
   assert.equal(scanTekst('a.js', `x = "${'sk-ant' + '-' + lang}"`).length, 1)
+  // Nieuwere OpenAI-sleutels hebben streepjes en liggende streepjes in het lange deel.
+  assert.equal(scanTekst('a.js', `x = "${'sk-proj' + '-' + lang.slice(0, 30) + '-' + lang.slice(0, 30) + '_c_c'}"`).length, 1)
   assert.equal(scanTekst('a.js', `${'-----BEGIN'} RSA PRIVATE KEY-----`).length, 1)
 })
 

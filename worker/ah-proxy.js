@@ -27,14 +27,31 @@ const AH_HEADERS = {
 
 const MAX_BODY = 64 * 1024
 
-// De vier vragen die de app stelt (src/utils/ah/client.js). Al het andere, en alles wat iets
-// wijzigt, komt er niet door.
-const VRAGEN = /^\s*query\s+(FetchPosReceipts|FetchReceipt|Convert|P)\b/
+// De vier vragen die de app stelt (src/utils/ah/client.js), letterlijk. Al het andere komt er niet
+// door: een andere vraag onder dezelfde naam niet, en ook niets wat iets wijzigt. Een test houdt
+// deze lijst gelijk aan wat de app stuurt.
+const plat = s => String(s).replace(/\s+/g, ' ').trim()
+const VASTE_VRAGEN = new Set([
+  'query FetchPosReceipts($offset: Int!, $limit: Int!) { posReceiptsPage(pagination: {offset: $offset, limit: $limit}) { posReceipts { id dateTime totalAmount { amount } } } }',
+  'query FetchReceipt($id: String!) { posReceiptDetails(id: $id) { id products { id quantity name price { amount } amount { amount } deposit { amount } weight { amount unit } } discounts { name amount { amount } } payments { method amount { amount } } } }',
+])
+const REEKS_VRAGEN = [
+  /^query Convert \{ (p\d+: productConvertId\(sourceId: \d+\) )+\}$/,
+  /^query P \{ (p\d+: product\(id: \d+\) \{ id title brand salesUnitSize category \} )+\}$/,
+]
 
-function graphqlToegestaan(body) {
-  let vraag
-  try { vraag = JSON.parse(body)?.query } catch { return false }
-  return typeof vraag === 'string' && VRAGEN.test(vraag) && !/\b(mutation|subscription)\b/.test(vraag)
+/**
+ * Geeft het verzoek terug zoals het naar AH mag, of `null`. Alleen `query` en `variables` gaan
+ * door, opnieuw opgeschreven: wat AH leest is zo precies wat hier is gecontroleerd.
+ */
+export function graphqlVerzoek(body) {
+  let inhoud
+  try { inhoud = JSON.parse(body) } catch { return null }
+  if (!inhoud || typeof inhoud !== 'object' || Array.isArray(inhoud) || typeof inhoud.query !== 'string') return null
+  const vraag = plat(inhoud.query)
+  if (!VASTE_VRAGEN.has(vraag) && !REEKS_VRAGEN.some(r => r.test(vraag))) return null
+  const variables = inhoud.variables && typeof inhoud.variables === 'object' && !Array.isArray(inhoud.variables) ? inhoud.variables : {}
+  return JSON.stringify({ query: inhoud.query, variables })
 }
 
 /** De herkomsten die mogen aankloppen: `ALLOWED_ORIGINS` in wrangler.toml, komma-gescheiden. */
@@ -81,9 +98,12 @@ export async function handle(request, env, fetchImpl = fetch) {
   const pad = new URL(request.url).pathname.replace(/\/+$/, '')
   if (!PADEN.has(pad)) return json(404, { fout: 'Onbekend pad.' }, kop)
 
-  const body = await request.text()
+  let body = await request.text()
   if (body.length > MAX_BODY) return json(413, { fout: 'Verzoek te groot.' }, kop)
-  if (pad === '/graphql' && !graphqlToegestaan(body)) return json(400, { fout: 'Deze vraag is niet toegestaan.' }, kop)
+  if (pad === '/graphql') {
+    body = graphqlVerzoek(body)
+    if (body == null) return json(400, { fout: 'Deze vraag is niet toegestaan.' }, kop)
+  }
 
   const headers = { ...AH_HEADERS }
   const auth = request.headers.get('Authorization')

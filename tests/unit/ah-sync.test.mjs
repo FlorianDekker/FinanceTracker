@@ -8,7 +8,7 @@ const { db } = await import(`${SRC}/db/db.js`)
 const C = await import(`${SRC}/utils/ah/client.js`)
 const S = await import(`${SRC}/utils/ah/sync.js`)
 const { isSecretSettingKey, createBackup } = await import(`${SRC}/utils/backup.js`)
-const { removeReceipt, unlinkReceipt } = await import(`${SRC}/hooks/useReceipts.js`)
+const { removeReceipt, unlinkReceipt, linkToTransaction } = await import(`${SRC}/hooks/useReceipts.js`)
 
 let pass = 0, fail = 0
 async function t(naam, fn) {
@@ -30,6 +30,9 @@ const ah = {
   geenDetail: new Set(),   // bon-id's waarvoor AH een deelfout geeft (data null, errors gevuld)
   productFout: false,      // productnamen opzoeken geeft 503
   negeerOffset: false,     // de lijst geeft steeds dezelfde eerste pagina
+  bonFout: new Map(),      // bon-id → wat AH antwoordt in plaats van de bon: 500 of 'leeg' (data null)
+  omzetFout: false,        // kassanummers omzetten geeft 503
+  refreshStatus: 401,      // waarmee AH een ingetrokken login weigert
 }
 const bon = (id, dateTime, products, discounts = null, emballage = 0, methode = 'PINNEN') => ({
   id, dateTime, products, discounts, emballage, methode,
@@ -48,7 +51,7 @@ globalThis.fetch = async (url, init) => {
     return antwoord(200, { access_token: ah.geldigeAccess, refresh_token: ah.refresh, expires_in: 3600 })
   }
   if (pad === '/mobile-auth/v1/auth/token/refresh') {
-    if (body.refreshToken !== ah.refresh) return antwoord(401, { fout: 'verlopen' })
+    if (body.refreshToken !== ah.refresh) return antwoord(ah.refreshStatus, { error: 'invalid_grant' })
     ah.teller += 1
     ah.geldigeAccess = `acc-${ah.teller}`
     ah.refresh = `ref-${ah.teller}`
@@ -66,6 +69,9 @@ globalThis.fetch = async (url, init) => {
     }
     if (q.includes('posReceiptDetails')) {
       const b = ah.bonnen.find(x => x.id === body.variables.id)
+      const stuk = ah.bonFout.get(body.variables.id)
+      if (stuk === 'leeg') return antwoord(200, { data: null, errors: [{ message: 'Cannot return null for non-nullable field' }] })
+      if (stuk) return antwoord(stuk, {})
       if (ah.geenDetail.has(body.variables.id)) return antwoord(200, { data: { posReceiptDetails: null }, errors: [{ message: 'tijdelijk niet beschikbaar' }] })
       return antwoord(200, { data: { posReceiptDetails: b && {
         id: b.id,
@@ -77,6 +83,7 @@ globalThis.fetch = async (url, init) => {
       } } })
     }
     if (q.includes('productConvertId')) {
+      if (ah.omzetFout) return antwoord(503, {})
       const data = {}
       for (const m of q.matchAll(/(p\d+): productConvertId\(sourceId: (\d+)\)/g)) data[m[1]] = Number(m[2]) === 999 ? null : Number(m[2]) + 5000
       return antwoord(200, { data })
@@ -267,6 +274,70 @@ await t('een bon die je zelf losmaakt wordt niet vanzelf opnieuw gekoppeld', asy
   assert.equal((await bonVan('B10')).transactionId, null)
 })
 
+await t('zelf opnieuw koppelen heft "zelf losgemaakt" op', async () => {
+  const b10 = await bonVan('B10')
+  const tx = await db.transactions.where('date').equals('2026-12-14').filter(x => x.amount === 8.65).first()
+  await linkToTransaction(b10.id, tx.id)
+  assert.equal((await bonVan('B10')).handmatigLos, false)
+  // De maand opnieuw inlezen: de bankregel is nieuw, de bon is weer los zonder dat jij dat deed.
+  await db.receipts.update(b10.id, { transactionId: null, status: 'extracted' })
+  await db.transactions.update(tx.id, { receiptId: null })
+  assert.equal(await S.koppelLosseAhBonnen(), 1)
+})
+
+await t('twee losse bonnen met hetzelfde bedrag: de uitgave gaat naar de bon van dezelfde dag, niet naar de oudste', async () => {
+  // Gedeelde bonuskaart: de aankoop van dinsdag is met een andere pas betaald en staat niet op het afschrift.
+  ah.bonnen.push(
+    bon('P1', '2026-12-08T09:00:00.000Z', [{ id: 120, name: 'KAAS', amount: 4.99 }]),
+    bon('P2', '2026-12-10T09:00:00.000Z', [{ id: 120, name: 'KAAS', amount: 4.99 }]),
+  )
+  await S.syncAhBonnen({ nu: NU + 4010 })
+  const tx = await db.transactions.add({ date: '2026-12-10', amount: 4.99, type: 'debit', category: 'boodschappen', note: 'Albert Heijn 1234' })
+  assert.equal(await S.koppelLosseAhBonnen(), 1)
+  assert.equal((await bonVan('P1')).transactionId, null)
+  assert.equal((await bonVan('P2')).transactionId, tx)
+})
+
+await t('komen beide bonnen in dezelfde ronde binnen als de uitgave er al staat, dan gaat die ook naar de bon van dezelfde dag', async () => {
+  ah.bonnen.push(
+    bon('R1', '2026-12-05T09:00:00.000Z', [{ id: 122, name: 'JAM', amount: 2.87 }]),
+    bon('R2', '2026-12-07T09:00:00.000Z', [{ id: 122, name: 'JAM', amount: 2.87 }]),
+  )
+  const tx = await db.transactions.add({ date: '2026-12-07', amount: 2.87, type: 'debit', category: 'boodschappen', note: 'Albert Heijn 1234' })
+  const r = await S.syncAhBonnen({ nu: NU + 4015 })
+  assert.deepEqual([r.nieuw, r.gekoppeld], [2, 1])
+  assert.equal((await bonVan('R1')).transactionId, null)
+  assert.equal((await bonVan('R2')).transactionId, tx)
+})
+
+await t('één pdf-bon dekt één aankoop: de tweede AH-bon van die dag met hetzelfde totaal komt wel binnen', async () => {
+  const pdf = await db.receipts.add({ date: '2026-12-09', total: 10, merchant: 'Albert Heijn', merchantKey: 'albert heijn', items: [], discounts: [], status: 'extracted', transactionId: null })
+  ah.bonnen.push(
+    bon('T1', '2026-12-09T09:00:00.000Z', [{ id: 123, name: 'NOTEN', amount: 10 }], null, 0, 'CONTANT'),
+    bon('T2', '2026-12-09T15:00:00.000Z', [{ id: 123, name: 'NOTEN', amount: 10 }], null, 0, 'CONTANT'),
+  )
+  const r = await S.syncAhBonnen({ nu: NU + 4017 })
+  assert.deepEqual([r.nieuw, r.alAanwezig], [1, 1])
+  assert.equal(await bonVan('T1'), undefined)
+  assert.equal((await bonVan('T2')).total, 10)
+  assert.equal((await db.receipts.get(pdf)).ahTweeling, 'T1')
+})
+
+await t('past een uitgave even goed bij twee losse bonnen, dan wordt er niets gekoppeld', async () => {
+  ah.bonnen.push(
+    bon('Q1', '2026-12-04T09:00:00.000Z', [{ id: 121, name: 'VLA', amount: 3.21 }]),
+    bon('Q2', '2026-12-06T09:00:00.000Z', [{ id: 121, name: 'VLA', amount: 3.21 }]),
+  )
+  await S.syncAhBonnen({ nu: NU + 4020 })
+  await db.transactions.add({ date: '2026-12-05', amount: 3.21, type: 'debit', category: 'boodschappen', note: 'Albert Heijn 1234' })
+  assert.equal(await S.koppelLosseAhBonnen(), 0)
+  // Komt er een uitgave bij op de dag van de tweede bon, dan is die van die bon; de eerste blijft los.
+  await db.transactions.add({ date: '2026-12-06', amount: 3.21, type: 'debit', category: 'boodschappen', note: 'Albert Heijn 1234' })
+  assert.equal(await S.koppelLosseAhBonnen(), 1)
+  assert.equal((await bonVan('Q1')).transactionId, null)
+  assert.notEqual((await bonVan('Q2')).transactionId, null)
+})
+
 // ── Fouten onderweg ─────────────────────────────────────────────────────────
 await t('geeft AH even geen inhoud voor een bon, dan komt die de volgende ronde alsnog binnen', async () => {
   ah.bonnen.push(bon('B11', '2026-12-13T09:00:00.000Z', [{ id: 111, name: 'RIJST', amount: 1.11 }]))
@@ -279,16 +350,58 @@ await t('geeft AH even geen inhoud voor een bon, dan komt die de volgende ronde 
   assert.deepEqual([r2.nieuw, r2.mislukt], [1, 0])
 })
 
-await t('mislukt het opzoeken van een productnaam, dan wordt het de volgende keer opnieuw geprobeerd', async () => {
+await t('een bon waar AH een fout op geeft houdt de bonnen erna niet tegen', async () => {
+  ah.bonnen.push(
+    bon('K1', '2026-12-02T09:00:00.000Z', [{ id: 111, name: 'RIJST', amount: 1.12 }]),
+    bon('K2', '2026-12-02T10:00:00.000Z', [{ id: 111, name: 'RIJST', amount: 1.13 }]),
+    bon('K3', '2026-12-02T11:00:00.000Z', [{ id: 111, name: 'RIJST', amount: 1.14 }]),
+  )
+  ah.bonFout.set('K1', 500).set('K2', 'leeg')
+  const r = await S.syncAhBonnen({ nu: NU + 4250 })
+  assert.deepEqual([r.nieuw, r.mislukt], [1, 2])
+  assert.equal((await bonVan('K3')).total, 1.14)
+  ah.bonFout.clear()
+  const r2 = await S.syncAhBonnen({ nu: NU + 4260 })
+  assert.deepEqual([r2.nieuw, r2.mislukt], [2, 0])
+})
+
+await t('geeft AH op elke bon een fout, dan stopt de ronde na een paar pogingen', async () => {
+  for (let i = 0; i < 8; i += 1) {
+    ah.bonnen.push(bon(`S${i}`, `2026-12-03T10:0${i}:00.000Z`, [{ id: 111, name: 'RIJST', amount: 1.2 + i / 100 }]))
+    ah.bonFout.set(`S${i}`, 500)
+  }
+  const voor = verzoekenNaar('posReceiptDetails')
+  await assert.rejects(() => S.syncAhBonnen({ nu: NU + 4270 }), /AH gaf een fout \(500\)/)
+  assert.equal(verzoekenNaar('posReceiptDetails') - voor, 5)
+  ah.bonFout.clear()
+  assert.equal((await S.syncAhBonnen({ nu: NU + 4280 })).nieuw, 8)
+})
+
+await t('lukt het opzoeken van productnamen niet, dan wacht de bon een ronde en komt hij daarna met de volle naam', async () => {
   ah.bonnen.push(bon('B12', '2026-12-13T10:00:00.000Z', [{ id: 201, name: 'AH HALFV MLK', amount: 1.19 }]))
   ah.productFout = true
-  await S.syncAhBonnen({ nu: NU + 4300 })
-  assert.equal((await bonVan('B12')).items[0].name, 'AH HALFV MLK')
-  assert.equal('201' in (await db.settings.get(S.AH_PRODUCTS_SETTING)).value, false)
-  ah.productFout = false
-  ah.bonnen.push(bon('B13', '2026-12-13T11:00:00.000Z', [{ id: 201, name: 'AH HALFV MLK', amount: 1.19 }]))
-  await S.syncAhBonnen({ nu: NU + 4400 })
-  assert.equal((await bonVan('B13')).items[0].name, 'Product 201')
+  try {
+    const r = await S.syncAhBonnen({ nu: NU + 4300 })
+    assert.deepEqual([r.nieuw, r.mislukt], [0, 1])
+    assert.equal(await bonVan('B12'), undefined)
+    assert.equal('201' in (await db.settings.get(S.AH_PRODUCTS_SETTING)).value, false)
+  } finally { ah.productFout = false }
+  const r2 = await S.syncAhBonnen({ nu: NU + 4310 })
+  assert.deepEqual([r2.nieuw, r2.mislukt], [1, 0])
+  assert.equal((await bonVan('B12')).items[0].name, 'Product 201')
+  assert.deepEqual((await S.getAhSyncState()).productPogingen, {})
+})
+
+await t('blijft het opzoeken mislukken, dan komt de bon na twee keer wachten met de kassanaam binnen', async () => {
+  ah.bonnen.push(bon('B13', '2026-12-13T11:00:00.000Z', [{ id: 202, name: 'AH KWARK', amount: 1.59 }, { id: 101, name: 'MELK', amount: 1.29 }]))
+  ah.omzetFout = true
+  try {
+    assert.equal((await S.syncAhBonnen({ nu: NU + 4320 })).mislukt, 1)
+    assert.equal((await S.syncAhBonnen({ nu: NU + 4330 })).mislukt, 1)
+    const r = await S.syncAhBonnen({ nu: NU + 4340 })
+    assert.deepEqual([r.nieuw, r.mislukt], [1, 0])
+  } finally { ah.omzetFout = false }
+  assert.deepEqual((await bonVan('B13')).items.map(i => i.name), ['AH KWARK', 'Product 101'])
 })
 
 await t('een bon van een andere winkel met dezelfde dag en hetzelfde totaal houdt de AH-bon niet tegen', async () => {
@@ -334,8 +447,15 @@ await t('automatisch ophalen wacht zes uur na de vorige ronde en gooit nooit', a
   assert.equal(r.nieuw, 1)
   ah.refresh = 'ingetrokken'
   ah.geldigeAccess = 'weg'
-  assert.equal(await S.autoSyncAh({ nu: NU + 3 * S.AUTO_INTERVAL_MS }), null)
-  assert.match((await S.getAhSyncState()).lastError, /Log opnieuw in/)
+  // AH weigert een ingetrokken login met 400 of 401; in beide gevallen moet het inlogveld terugkomen.
+  for (const [i, status] of [400, 401].entries()) {
+    ah.refreshStatus = status
+    await S.wisAhFout()
+    assert.equal(await S.autoSyncAh({ nu: NU + (3 + i) * S.AUTO_INTERVAL_MS }), null)
+    const staat = await S.getAhSyncState()
+    assert.match(staat.lastError, /Log opnieuw in/)
+    assert.equal(staat.lastErrorSoort, 'auth', String(status))
+  }
 })
 
 await t('ontkoppelen haalt de login weg en laat de bonnen staan', async () => {
@@ -343,6 +463,42 @@ await t('ontkoppelen haalt de login weg en laat de bonnen staan', async () => {
   await C.ontkoppelAh()
   assert.equal((await C.getAhConfig()).gekoppeld, false)
   assert.equal(await db.receipts.count(), aantal)
+})
+
+await t('ook zonder login worden losse bonnen nog gekoppeld als de bankregel binnenkomt', async () => {
+  const b4 = await bonVan('B4')
+  assert.equal(b4.transactionId, null)
+  const tx = await db.transactions.add({ date: '2026-12-20', amount: 1.99, type: 'debit', category: 'boodschappen', note: 'Albert Heijn 1234' })
+  assert.equal(await S.autoSyncAh({ nu: NU + 9 * S.AUTO_INTERVAL_MS }), null)
+  assert.equal((await bonVan('B4')).transactionId, tx)
+})
+
+await t('het adres van het doorgeefluik leegmaken haalt ook de login weg', async () => {
+  await db.settings.put({ key: C.AH_TOKENS_SETTING, value: { accessToken: 'a', refreshToken: 'r', expiresAt: 1 } })
+  await C.setAhProxyUrl('')
+  assert.equal(await db.settings.get(C.AH_TOKENS_SETTING), undefined)
+})
+
+await t('samenvoegen ziet de AH-bon en de gedeelde pdf van dezelfde aankoop als één bon', async () => {
+  const { restoreBackup } = await import(`${SRC}/utils/backup.js`)
+  const b4 = await bonVan('B4')
+  const pdf = { ...b4, id: 9001, items: [], transactionId: null }
+  for (const veld of ['ahId', 'source', 'payments', 'cardAmount']) delete pdf[veld]
+  const kopie = await createBackup()
+  kopie.tables.receipts = [pdf]
+  kopie.tables.receiptItems = []
+  kopie.tables.transactions = []
+  const aantal = await db.receipts.count()
+  await restoreBackup(kopie, { mode: 'merge' })
+  assert.equal(await db.receipts.count(), aantal, 'de pdf-bon komt er niet naast')
+  // Andersom: de pdf staat er al, de AH-bon komt uit de back-up.
+  const metAh = await createBackup()
+  await db.receipts.delete(b4.id)
+  const pdfId = await db.receipts.add({ ...pdf, id: undefined })
+  await restoreBackup(metAh, { mode: 'merge' })
+  assert.equal(await db.receipts.count(), aantal)
+  await db.receipts.delete(pdfId)
+  await db.receipts.put(b4)
 })
 
 await t('terugzetten met samenvoegen houdt twee AH-bonnen met dezelfde dag en hetzelfde totaal uit elkaar', async () => {

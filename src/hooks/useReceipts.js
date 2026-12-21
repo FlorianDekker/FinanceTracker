@@ -892,7 +892,7 @@ async function koppelBinnen(receiptId, transactionId) {
     await db.transactions.update(bon.transactionId, { receiptId: null })
   }
 
-  await db.receipts.update(receiptId, { transactionId, status: 'linked' })
+  await db.receipts.update(receiptId, { transactionId, status: 'linked', handmatigLos: false })
   await db.transactions.update(transactionId, { receiptId })
   await db.receiptItems.where('receiptId').equals(receiptId).modify({ transactionId })
   return { bon, tx }

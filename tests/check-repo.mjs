@@ -19,7 +19,7 @@ const PATRONEN = {
   'privésleutel (PEM)': /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   'JWT-token': /eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}/,
   'AWS-sleutel': /AKIA[0-9A-Z]{16}/,
-  'OpenAI-sleutel': /sk-(proj-)?[A-Za-z0-9]{40,}/,
+  'OpenAI-sleutel': /\bsk-(?!ant-)(proj-|svcacct-)?[A-Za-z0-9_-]{40,}/,
   'together.ai-sleutel': /tgp_v1_[A-Za-z0-9_-]{20,}/,
 }
 

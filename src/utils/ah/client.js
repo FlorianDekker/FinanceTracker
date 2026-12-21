@@ -66,7 +66,11 @@ export async function setAhProxyUrl(invoer) {
   const url = normaliseerProxyUrl(invoer)
   if (url === null) throw new AhError('config', 'Het adres van het doorgeefluik moet met https:// beginnen.')
   if (url) await db.settings.put({ key: AH_PROXY_SETTING, value: url })
-  else await db.settings.delete(AH_PROXY_SETTING)
+  else {
+    // Zonder adres is er geen koppeling meer; dan ook geen login laten liggen.
+    await db.settings.delete(AH_PROXY_SETTING)
+    await db.settings.delete(AH_TOKENS_SETTING)
+  }
   return url
 }
 
@@ -89,22 +93,25 @@ async function bewaarTokens(data, nu = Date.now()) {
 async function post(proxyUrl, pad, body, token = null, timeoutMs = TIMEOUT_MS) {
   if (!proxyUrl) throw new AhError('config', 'Er is nog geen doorgeefluik ingesteld.')
   const stop = new AbortController()
-  const timer = setTimeout(() => stop.abort(), timeoutMs)
+  let timer
+  // De tijdslimiet geldt voor het hele verzoek, ook voor het binnenhalen van het antwoord zelf.
+  const limiet = new Promise((_, weiger) => { timer = setTimeout(() => { stop.abort(); weiger(new Error('te laat')) }, timeoutMs) })
   let antwoord
+  let data = null
   try {
-    antwoord = await fetch(proxyUrl + pad, {
+    antwoord = await Promise.race([fetch(proxyUrl + pad, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(body),
       signal: stop.signal,
-    })
+    }), limiet])
+    const tekst = await Promise.race([antwoord.text(), limiet])
+    try { data = JSON.parse(tekst) } catch { /* geen JSON: hieronder afgehandeld op status */ }
   } catch {
     throw new AhError('netwerk', 'Het doorgeefluik is niet bereikbaar. Controleer het adres en je verbinding.')
   } finally {
     clearTimeout(timer)
   }
-  let data = null
-  try { data = await antwoord.json() } catch { /* geen JSON: hieronder afgehandeld op status */ }
   if (antwoord.status === 401) throw new AhError('auth', 'AH weigert de login. Log opnieuw in.', 401)
   if (antwoord.status === 403) throw new AhError('server', 'AH weigert het doorgeefluik (403). Dat ligt niet aan je login of je instellingen.', 403)
   if (!antwoord.ok || data == null) throw new AhError('server', `AH gaf een fout (${antwoord.status}).`, antwoord.status)
@@ -120,7 +127,8 @@ export async function loginMetCode(invoer) {
   try {
     data = await post(proxyUrl, '/mobile-auth/v1/auth/token', { clientId: AH_CLIENT_ID, code })
   } catch (err) {
-    if (err instanceof AhError && (err.soort === 'server' || err.soort === 'auth')) {
+    // Alleen een afgewezen code zo noemen; bij een storing hoeft er geen nieuwe code te komen.
+    if (err instanceof AhError && (err.soort === 'auth' || err.status === 400)) {
       throw new AhError('auth', 'AH accepteert deze code niet. Een code werkt één keer en maar kort; log opnieuw in en plak de nieuwe.', err.status)
     }
     throw err
@@ -140,7 +148,16 @@ export async function geldigToken({ nu = Date.now(), forceer = false } = {}) {
   verversing ??= (async () => {
     try {
       const data = await post(proxyUrl, '/mobile-auth/v1/auth/token/refresh', { clientId: AH_CLIENT_ID, refreshToken: tokens.refreshToken }, null, TIMEOUT_VERVERSEN_MS)
+      // Intussen ontkoppeld of opnieuw ingelogd: dit antwoord hoort bij een login die er niet meer is.
+      const nu2 = (await getAhConfig()).tokens
+      if (nu2?.refreshToken !== tokens.refreshToken) throw new AhError('auth', 'Je bent niet meer ingelogd bij AH.')
       return (await bewaarTokens(data, nu)).accessToken
+    } catch (err) {
+      // Een ingetrokken of verlopen login: AH antwoordt daar met 400 of 401 op.
+      if (err instanceof AhError && (err.status === 400 || err.status === 401)) {
+        throw new AhError('auth', 'AH weigert de login. Log opnieuw in.', err.status)
+      }
+      throw err
     } finally {
       verversing = null
     }
@@ -164,13 +181,13 @@ export async function graphql(query, variables = {}) {
   }
 }
 
-const Q_LIJST = `query FetchPosReceipts($offset: Int!, $limit: Int!) {
+export const Q_LIJST = `query FetchPosReceipts($offset: Int!, $limit: Int!) {
   posReceiptsPage(pagination: {offset: $offset, limit: $limit}) {
     posReceipts { id dateTime totalAmount { amount } }
   }
 }`
 
-const Q_BON = `query FetchReceipt($id: String!) {
+export const Q_BON = `query FetchReceipt($id: String!) {
   posReceiptDetails(id: $id) {
     id
     products { id quantity name price { amount } amount { amount } deposit { amount } weight { amount unit } }
@@ -198,13 +215,26 @@ function stukken(lijst, grootte) {
   return uit
 }
 
-/** Kassanummers → webshopnummers, in groepen via aliassen. Zonder koppeling: `null`. */
-export async function zetNummersOm(kassaNummers) {
+// De nummers zijn tot gehele getallen teruggebracht, dus invoegen in de query is veilig. Het
+// doorgeefluik laat precies deze vorm door (worker/ah-proxy.js).
+export const vraagOmzetten = nummers => `query Convert { ${nummers.map((n, i) => `p${i}: productConvertId(sourceId: ${n})`).join(' ')} }`
+export const vraagProducten = nummers => `query P { ${nummers.map((n, i) => `p${i}: product(id: ${n}) { id title brand salesUnitSize category }`).join(' ')} }`
+
+/**
+ * Kassanummers → webshopnummers, in groepen via aliassen. Zonder koppeling: `null`.
+ * Nummers waarvan het opzoeken zelf mislukte komen in `mislukt` en ontbreken in het resultaat.
+ */
+export async function zetNummersOm(kassaNummers, { mislukt = new Set() } = {}) {
   const uit = {}
   for (const deel of stukken(alleenGetallen(kassaNummers), 40)) {
-    // De nummers zijn hierboven tot gehele getallen teruggebracht, dus invoegen in de query is veilig.
-    const query = `query Convert { ${deel.map((n, i) => `p${i}: productConvertId(sourceId: ${n})`).join(' ')} }`
-    const data = await graphql(query)
+    let data
+    try {
+      data = await graphql(vraagOmzetten(deel))
+    } catch (err) {
+      if (err instanceof AhError && err.soort === 'auth') throw err
+      deel.forEach(n => mislukt.add(n))
+      continue
+    }
     deel.forEach((n, i) => { uit[n] = data?.[`p${i}`] ?? null })
   }
   return uit
@@ -218,10 +248,9 @@ export async function zetNummersOm(kassaNummers) {
 export async function haalProducten(webNummers, { mislukt = new Set() } = {}) {
   const uit = {}
   for (const deel of stukken(alleenGetallen(webNummers), 25)) {
-    const query = `query P { ${deel.map((n, i) => `p${i}: product(id: ${n}) { id title brand salesUnitSize category }`).join(' ')} }`
     let data
     try {
-      data = await graphql(query)
+      data = await graphql(vraagProducten(deel))
     } catch (err) {
       // Productnamen zijn een aanvulling: zonder blijft de bonnaam staan. Een loginfout wel doorgeven.
       if (err instanceof AhError && err.soort === 'auth') throw err

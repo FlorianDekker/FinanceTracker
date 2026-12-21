@@ -1,8 +1,11 @@
 // Het doorgeefluik (worker/ah-proxy.js): wie mag aankloppen, wat gaat er door, wat komt er terug.
+import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import { gzipSync } from 'node:zlib'
 
 const { handle, toegestaneHerkomsten } = await import(new URL('../../worker/ah-proxy.js', import.meta.url).href)
+const C = await import(new URL('../../src/utils/ah/client.js', import.meta.url).href)
+const VRAAG = 'query P { p0: product(id: 1) { id title brand salesUnitSize category } }'
 
 let pass = 0, fail = 0
 async function t(naam, fn) {
@@ -12,7 +15,7 @@ async function t(naam, fn) {
 
 const APP = 'https://app.example'
 const env = { ALLOWED_ORIGINS: `${APP}, http://localhost:5173/` }
-const verzoek = (pad, { method = 'POST', origin = APP, auth = 'Bearer tok', body = '{"query":"query P { x }"}' } = {}) =>
+const verzoek = (pad, { method = 'POST', origin = APP, auth = 'Bearer tok', body = JSON.stringify({ query: VRAAG }) } = {}) =>
   new Request(`https://luik.example${pad}`, {
     method,
     headers: { ...(origin ? { Origin: origin } : {}), ...(auth ? { Authorization: auth } : {}), 'Content-Type': 'application/json', Cookie: 'sessie=1' },
@@ -58,7 +61,7 @@ await t('het verzoek gaat naar AH met de headers van de AH-app en het token, zon
   const r = await handle(verzoek('/graphql'), env, ahOk)
   assert.equal(gezien.url, 'https://api.ah.nl/graphql')
   assert.equal(gezien.init.method, 'POST')
-  assert.equal(gezien.init.body, '{"query":"query P { x }"}')
+  assert.equal(gezien.init.body, JSON.stringify({ query: VRAAG, variables: {} }))
   assert.equal(gezien.init.headers.Authorization, 'Bearer tok')
   assert.equal(gezien.init.headers['x-client-name'], 'appie-ios')
   assert.match(gezien.init.headers['User-Agent'], /^Appie\//)
@@ -83,13 +86,34 @@ await t('een te groot verzoek en een onbereikbare AH geven een nette fout', asyn
   assert.equal(r.headers.get('Access-Control-Allow-Origin'), APP)
 })
 
-await t('alleen de vier vragen van de app gaan door; wijzigen kan niet', async () => {
-  for (const query of ['query FetchPosReceipts($offset: Int!) { x }', 'query FetchReceipt($id: String!) { x }', 'query Convert { p0: productConvertId(sourceId: 1) }', 'query P { p0: product(id: 1) { id } }'])
-    assert.equal((await handle(verzoek('/graphql', { body: JSON.stringify({ query }) }), env, ahOk)).status, 200, query)
+await t('de vier vragen zoals de app ze stuurt gaan door', async () => {
+  const reeks = Array.from({ length: 40 }, (_, i) => 1000 + i)
+  for (const query of [C.Q_LIJST, C.Q_BON, C.vraagOmzetten([7]), C.vraagOmzetten(reeks), C.vraagProducten([7]), C.vraagProducten(reeks.slice(0, 25))])
+    assert.equal((await handle(verzoek('/graphql', { body: JSON.stringify({ query, variables: { id: 'B1' } }) }), env, ahOk)).status, 200, query)
+})
+
+await t('een andere vraag komt er niet door, ook niet onder de naam van een bekende', async () => {
   gezien = null
-  for (const body of ['{"query":"mutation Wis { x }"}', '{"query":"query Profiel { member { email } }"}', '{"query":"{ x }"}', '{"query":"query P { x } mutation M { y }"}', 'geen json', '{}'])
+  const anders = [
+    'mutation Wis { x }',
+    'query Profiel { member { email } }',
+    'query P { member { email address { street } } }',
+    'query P { p0: product(id: 1) { id title brand salesUnitSize category } member { email } }',
+    'query FetchReceipt($id: String!) { posReceiptDetails(id: $id) { id } member { email } }',
+    'query Convert { p0: productConvertId(sourceId: 1) } mutation M { y }',
+    '{ x }',
+  ]
+  for (const query of anders) assert.equal((await handle(verzoek('/graphql', { body: JSON.stringify({ query }) }), env, ahOk)).status, 400, query)
+  for (const body of ['geen json', '{}', '[]', JSON.stringify([{ query: VRAAG }])])
     assert.equal((await handle(verzoek('/graphql', { body }), env, ahOk)).status, 400, body)
   assert.equal(gezien, null, 'een geweigerde vraag bereikt AH niet')
+})
+
+await t('naar AH gaat alleen de gecontroleerde vraag met haar variabelen', async () => {
+  // Een dubbele sleutel: wat hier gecontroleerd is, is ook wat AH te lezen krijgt.
+  const body = `{"query":"mutation Wis { x }","query":${JSON.stringify(VRAAG)},"operationName":"Wis","extensions":{"x":1},"variables":{"a":1}}`
+  assert.equal((await handle(verzoek('/graphql', { body }), env, ahOk)).status, 200)
+  assert.equal(gezien.init.body, JSON.stringify({ query: VRAAG, variables: { a: 1 } }))
 })
 
 console.log(`\n${pass} geslaagd, ${fail} mislukt`)

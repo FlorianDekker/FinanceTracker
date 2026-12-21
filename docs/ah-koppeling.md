@@ -36,7 +36,9 @@ Twee dingen die bij deze opzet horen en die je moet weten:
 AH weigert verzoeken die uit een browser komen (403 zodra er een herkomst meegestuurd wordt; getest
 op 21 december 2026). FinanceTracker draait in de browser, dus er moet iets tussen dat het verzoek
 doorstuurt. Dat is `worker/ah-proxy.js`: het laat alleen jouw app toe, alleen `POST`, alleen de
-drie paden die de app nodig heeft, en op `/graphql` alleen de vier leesvragen van de app.
+drie paden die de app nodig heeft, en op `/graphql` alleen de vier leesvragen van de app, letterlijk
+zoals de app ze stuurt. Verandert een vraag in `src/utils/ah/client.js`, dan moet de lijst in het
+doorgeefluik mee en moet je het opnieuw uitrollen; een test bewaakt dat de twee gelijk lopen.
 
 ## Eenmalig instellen
 
@@ -97,17 +99,24 @@ bonnen op; zijn er meer, dan meldt de app dat en haal je nog een keer op.
   onthouden, net als bij andere bonnen.
 - **Statiegeld:** een eigen regel per product met statiegeld, zodat de bon optelt tot het totaal.
 - **Koppelen:** aan de uitgave bij Albert Heijn (herkend aan "Albert Heijn" of "AH" in de
-  omschrijving) met exact het gepinde bedrag binnen drie dagen, als er precies één is. Betaalde
-  ingeleverd statiegeld een deel, dan telt alleen wat er gepind is. Is er niet gepind (contant,
-  cadeaukaart), dan blijft de bon los. De bon is er meestal eerder dan de bankregel: bij elke ronde
-  en bij het openen van de app probeert de app losse AH-bonnen opnieuw. Een bon die je zelf losmaakt
-  blijft los.
+  omschrijving) met exact het gepinde bedrag binnen drie dagen, als er precies één is. Zijn er meer,
+  dan alleen als er precies één op de dag van de bon staat. Past de uitgave even goed bij een andere
+  losse AH-bon (iemand anders kocht met dezelfde bonuskaart voor hetzelfde bedrag), dan koppelt de
+  app niets en kies je zelf. Betaalde ingeleverd statiegeld een deel, dan telt alleen wat er gepind
+  is. Is er niet gepind (contant, cadeaukaart), dan blijft de bon los. De bon is er meestal eerder
+  dan de bankregel: na het inlezen van een bankbestand, bij elke ronde en bij het openen van de app
+  probeert de app losse AH-bonnen opnieuw. Een bon die je zelf losmaakt blijft los tot je hem zelf
+  weer koppelt.
 - **Dubbel voorkomen:** staat er al een bon van Albert Heijn met dezelfde datum en hetzelfde totaal
   die langs een andere weg binnenkwam (bijvoorbeeld gedeeld als pdf), dan wordt de AH-bon
   overgeslagen. Bonnen uit de AH-app herkent de app aan hun nummer. Een bon die je verwijdert komt
   niet terug.
-- **Als iets mislukt:** geeft AH voor een bon even geen inhoud, dan telt de app die als niet gelukt
-  en probeert het de volgende ronde opnieuw. Hetzelfde geldt voor productnamen.
+- **Als iets mislukt:** geeft AH voor een bon geen inhoud of een fout, dan telt de app die als niet
+  gelukt en probeert het de volgende ronde opnieuw; de andere bonnen komen gewoon binnen. Blijft AH
+  op die ene bon een fout geven, dan blijft de melding "1 niet gelukt" staan. Zijn de productnamen
+  niet op te zoeken, dan wacht de bon hooguit twee rondes en komt hij daarna met de afgekorte
+  kassanamen binnen; die worden later niet meer aangevuld.
+- **Back-up samenvoegen:** de AH-bon en een gedeelde pdf van dezelfde aankoop gelden als één bon.
 
 ## Getest op 21 december 2026
 
@@ -124,7 +133,12 @@ Niet getest:
   Staat er een andere naam dan `PINNEN`, dan koppelt de bon niet vanzelf.
 - Inloggen met een code via de app (de proef gebruikte een bestaande login) en hoe lang een code
   geldig blijft.
-- Verversen van het token tegen de echte server.
+- Verversen van het token tegen de echte server, en met welke foutcode AH een ingetrokken login
+  weigert (de app behandelt 400 en 401 allebei als "log opnieuw in").
+- Of de bank een pinbetaling altijd binnen drie dagen na de aankoop boekt. Rond feestdagen kan dat
+  langer duren; dan blijft de bon los en koppel je hem zelf.
+- Wat AH antwoordt op een product dat niet meer bestaat. Geeft AH daar een fout op in plaats van
+  "onbekend", dan wachten bonnen met zo'n product twee rondes voor ze binnenkomen.
 - De schermen op een iPhone.
 
 ## Ontkoppelen
