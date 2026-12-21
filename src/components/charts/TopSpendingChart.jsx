@@ -1,23 +1,26 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
-import { isCountedExpense } from '../../utils/claims'
+import { txKind } from '../../utils/spending'
 import { euro, fmtDate } from '../../utils/formatters'
 import { useCategories } from '../../hooks/useCategories'
 import { TransactionForm } from '../transactions/TransactionForm'
 import { StatCard } from '../ui/StatCard'
 
 export function TopSpendingChart({ year, month }) {
-  const { catMap, colors } = useCategories()
+  const { catMap, colors, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
   const [editing, setEditing] = useState(null)
   const prefix = `${year}-${String(month).padStart(2, '0')}`
 
   const txs = useLiveQuery(
     () => db.transactions
       .where('date').startsWith(prefix)
-      .filter(t => isCountedExpense(t) && t.category !== 'bankoverschrijving')
+      // Alleen echte afschrijvingen: geen overboekingen (ook geen eigen
+      // "Sparen"-categorie), geen lopende declaraties (utils/spending.js).
+      .filter(t => txKind(t, catMap, transferKey) === 'expense')
       .sortBy('amount'),
-    [prefix]
+    [prefix, catMap, transferKey]
   )
 
   if (!txs) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>

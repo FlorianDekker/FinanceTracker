@@ -4,7 +4,7 @@ import { db } from '../../db/db'
 import { useCategories, setCategoryBudget } from '../../hooks/useCategories'
 import { euro } from '../../utils/formatters'
 import { berekenDrift, volledigeMaanden } from '../../utils/budgetDrift'
-import { vandaag } from '../../utils/recurring'
+import { useToday } from '../../hooks/useToday'
 import { StatCard } from '../ui/StatCard'
 
 const MAANDEN = 6
@@ -17,7 +17,8 @@ const MAANDEN = 6
 export function BudgetDriftChart() {
   const { allCategories, colors, getByRole } = useCategories()
   const transferKey = getByRole('transfer')?.key ?? null
-  const maanden = useMemo(() => volledigeMaanden(MAANDEN, vandaag().slice(0, 7)), [])
+  const huidigeMaand = useToday().iso.slice(0, 7)
+  const maanden = useMemo(() => volledigeMaanden(MAANDEN, huidigeMaand), [huidigeMaand])
   const txs = useLiveQuery(
     () => db.transactions.where('date').between(`${maanden[0]}-00`, `${maanden[maanden.length - 1]}-99`).toArray(),
     [maanden],

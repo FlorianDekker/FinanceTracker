@@ -111,6 +111,13 @@ const ok = msg => { n++; console.log('  ok ' + msg) }
   assert.equal(parseDate('geen datum'), null)
   ok('parseDate: dag-eerst op NL-bonnen, tweecijferige jaren, ISO')
 
+  assert.equal(parseDate('31-02-2026'), null, '31 februari bestaat niet')
+  assert.equal(parseDate('2026-04-31'), null, '31 april bestaat niet')
+  assert.equal(parseDate('29-02-2025'), null, 'geen schrikkeljaar')
+  assert.equal(parseDate('29-02-2028'), '2028-02-29', 'wel een schrikkeljaar')
+  assert.equal(parseDate('31-12-2026'), '2026-12-31')
+  ok('parseDate geeft alleen bestaande kalenderdagen terug')
+
   assert.equal(parseTime('17:51'), '17:51')
   assert.equal(parseTime('7.05'), '07:05')
   assert.equal(parseTime('99:99'), null)
@@ -158,6 +165,24 @@ const ok = msg => { n++; console.log('  ok ' + msg) }
   assert.equal(dubbel.discounts.length, 1, 'korting uit beide bronnen telt één keer')
   assert.equal(extract.validateReceipt(dubbel).ok, true)
   ok('een korting die zowel als regel als in discounts staat wordt ontdubbeld')
+
+  const tweeKeer = normalizeReceipt({
+    total: 6,
+    items: [{ name: 'AH KOFFIE', price: 4 }, { name: 'AH KOFFIE', price: 4 }],
+    discounts: [{ name: 'BONUS AH KOFFIE', amount: 1 }, { name: 'BONUS AH KOFFIE', amount: 1 }],
+  })
+  assert.equal(tweeKeer.discounts.length, 2, 'twee identieke kortingen in discounts zijn er echt twee')
+  assert.equal(extract.validateReceipt(tweeKeer).ok, true, '8 − 2 = 6')
+  ok('twee identieke kortingen binnen discounts blijven allebei staan')
+
+  const gemengd = normalizeReceipt({
+    total: 6,
+    items: [{ name: 'AH KOFFIE', price: 4 }, { name: 'AH KOFFIE', price: 4 }, { name: 'BONUS AH KOFFIE', price: -1 }, { name: 'BONUS AH KOFFIE', price: -1 }],
+    discounts: [{ name: 'BONUS AH KOFFIE', amount: 1 }],
+  })
+  assert.equal(gemengd.discounts.length, 2, 'één uit discounts + één extra negatieve regel; de andere negatieve regel is dezelfde als de discount')
+  assert.equal(extract.validateReceipt(gemengd).ok, true)
+  ok('negatieve regels worden per stuk tegen discounts weggestreept (telling per naam + bedrag)')
 
   const leeg = normalizeReceipt(null)
   assert.deepEqual(leeg.items, [])
@@ -366,9 +391,39 @@ const ok = msg => { n++; console.log('  ok ' + msg) }
     assert.equal(scheef.validation.ok, false)
     assert.equal(scheef.validation.diff, -7)
     ok('een bon die niet optelt komt terug met validation.ok false, niet als fout')
+
+    // Headers binnen, body blijft hangen: de timeout moet ook dan afbreken.
+    globalThis.fetch = async (url, init) => ({
+      ok: true, status: 200,
+      text: () => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))),
+    })
+    const start = Date.now()
+    await assert.rejects(() => extractReceipt({ text: 'bon', ai, timeoutMs: 40 }),
+      e => e instanceof ReceiptExtractError && e.code === 'network' && /te lang/.test(e.message))
+    assert.ok(Date.now() - start < 5000, 'geen herhaling na een timeout')
+    ok('de timeout dekt ook een body die blijft hangen')
+
+    let gebeld = false
+    globalThis.fetch = async () => { gebeld = true; return new Response('{}') }
+    await assert.rejects(() => extractReceipt({ text: 'bon', ai: { ...ai, baseUrl: 'http://api.example.com/v1' } }), /https/)
+    assert.equal(gebeld, false, 'de sleutel gaat niet over http')
+    ok('een baseUrl zonder https wordt geweigerd vóór er een call uitgaat')
   } finally {
     globalThis.fetch = echteFetch
   }
+}
+
+/* ---------------- isVeiligeBaseUrl ---------------- */
+{
+  const { isVeiligeBaseUrl } = extract
+  assert.equal(isVeiligeBaseUrl('https://api.together.xyz/v1'), true)
+  assert.equal(isVeiligeBaseUrl('http://localhost:11434/v1'), true)
+  assert.equal(isVeiligeBaseUrl('http://127.0.0.1:8080'), true)
+  assert.equal(isVeiligeBaseUrl('http://api.together.xyz/v1'), false)
+  assert.equal(isVeiligeBaseUrl('http://localhost.evil.com/v1'), false)
+  assert.equal(isVeiligeBaseUrl('ftp://x'), false)
+  assert.equal(isVeiligeBaseUrl(''), false)
+  ok('isVeiligeBaseUrl: alleen https, of http op localhost')
 }
 
 /* ---------------- pdfText op de echte AH-bon ---------------- */

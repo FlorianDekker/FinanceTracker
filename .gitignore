@@ -38,3 +38,6 @@ tests/e2e/profile-*/
 
 # Meetscript-artefacten (gerenderde bonpaginas)
 tests/receipts/.render/
+
+# Claude Code: tijdelijke worktrees en lokale instellingen
+.claude/

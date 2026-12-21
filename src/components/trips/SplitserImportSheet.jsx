@@ -3,11 +3,12 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { Sheet } from '../ui/Sheet'
 import { db } from '../../db/db'
 import { useCategories } from '../../hooks/useCategories'
-import { importSplitserRows, setSplitserName, useSplitserName } from '../../hooks/useTrips'
+import { importSplitserRows, setSplitserName, useSplitserName, useTripItems } from '../../hooks/useTrips'
 import { takeFile } from '../../utils/fileInput'
 import { extractPdfText } from '../../utils/receipts/pdfText'
 import { categorizeWithLearning } from '../../utils/categorizer'
-import { checkMyShare, parseSplitserPdf, totalShareOf } from '../../utils/trips/splitser'
+import { checkMyShare, diffSplitserRows, parseSplitserPdf, totalShareOf } from '../../utils/trips/splitser'
+import { matchedIdsOf } from '../../utils/trips/costs'
 import { findTripCategory, pickTripCategory } from '../../utils/trips/subcategory'
 import { euro, fmtDate } from '../../utils/formatters'
 
@@ -15,14 +16,16 @@ import { euro, fmtDate } from '../../utils/formatters'
  * Splitser-settlement (PDF) inlezen bij een vakantie.
  *
  * Drie stappen: bestand kiezen → controleren (naam, aantal regels, de twee
- * controlegetallen uit de PDF) → importeren. Een tweede import van dezelfde
- * reis is veilig: bestaande regels houden hun categorie en hun koppeling met
- * de bank, nieuwe komen erbij en verdwenen regels gaan weg.
+ * controlegetallen uit de PDF, en bij een tweede import wat er nieuw is, wat
+ * blijft en wat verdwijnt) → importeren. Bestaande regels houden hun categorie
+ * en hun koppeling met de bank, nieuwe komen erbij; verdwijnen er regels, dan
+ * vraagt de app eerst bevestiging.
  */
 export function SplitserImportSheet({ trip, onClose }) {
   const { catMap, allCategories, getByRole } = useCategories()
   const opgeslagenNaam = useSplitserName()
   const userRules = useLiveQuery(() => db.rules.toArray(), [], [])
+  const bestaandeRegels = useTripItems(trip.id)
 
   const [bezig, setBezig] = useState(false)
   const [error, setError] = useState(null)
@@ -82,12 +85,29 @@ export function SplitserImportSheet({ trip, onClose }) {
     }
   }
 
+  // Wat doet deze import met wat er al staat? Pas na het lezen bekend.
+  const diff = useMemo(() => {
+    if (!parsed || !bestaandeRegels) return null
+    const d = diffSplitserRows(bestaandeRegels, parsed.rows)
+    const verdwijnt = bestaandeRegels.filter(r => d.toRemove.includes(r.id))
+    return { ...d, verdwijnt }
+  }, [parsed, bestaandeRegels])
+
   async function importeer() {
+    const weg = diff?.verdwijnt ?? []
+    if (weg.length) {
+      const metWerk = weg.filter(r => matchedIdsOf(r).length > 0).length
+      if (!window.confirm(
+        `${weg.length} ${weg.length === 1 ? 'regel staat' : 'regels staan'} niet meer in dit bestand en ${weg.length === 1 ? 'verdwijnt' : 'verdwijnen'}, ` +
+        `met hun categorie${metWerk ? ` en ${metWerk === 1 ? 'één bankkoppeling' : `${metWerk} bankkoppelingen`}` : ''}. Doorgaan?`
+      )) return
+    }
     setBezig(true)
     setError(null)
     try {
       await setSplitserName(mijnNaam)
       const uit = await importSplitserRows(trip.id, {
+        confirmRemoval: weg.length > 0,
         rows: parsed.rows,
         myName: mijnNaam,
         fileName: bestand,
@@ -125,10 +145,12 @@ export function SplitserImportSheet({ trip, onClose }) {
       ) : parsed ? (
         <button
           onClick={importeer}
-          disabled={bezig}
+          disabled={bezig || !diff}
           className="w-full btn-accent rounded-2xl py-3 text-base disabled:opacity-40"
         >
-          {bezig ? 'Importeren…' : `${parsed.rows.length} regels importeren`}
+          {bezig ? 'Importeren…'
+            : diff?.verdwijnt.length ? `Importeren · ${diff.verdwijnt.length} verdwijnen`
+            : `${parsed.rows.length} regels importeren`}
         </button>
       ) : null}
     >
@@ -221,6 +243,28 @@ export function SplitserImportSheet({ trip, onClose }) {
               <Regel ok={false} tekst="Sommige regels vallen buiten de periode van deze vakantie" />
             )}
           </div>
+
+          {diff && (bestaandeRegels?.length ?? 0) > 0 && (
+            <div className="card p-3 mt-3 text-xs">
+              <div className="font-semibold mb-1">Ten opzichte van wat er al staat</div>
+              <div className="text-muted">
+                {diff.toAdd.length} nieuw · {diff.kept.length} {diff.kept.length === 1 ? 'blijft' : 'blijven'}
+                {diff.kept.some(k => k.changed) && ` (${diff.kept.filter(k => k.changed).length} met nieuwe omschrijving)`}
+                {' · '}{diff.verdwijnt.length} {diff.verdwijnt.length === 1 ? 'verdwijnt' : 'verdwijnen'}
+              </div>
+              <div className="text-muted mt-1">Wat blijft houdt zijn categorie en bankkoppeling.</div>
+              {diff.verdwijnt.length > 0 && (
+                <ul className="mt-2 space-y-0.5 text-orange">
+                  {diff.verdwijnt.map(r => (
+                    <li key={r.id}>
+                      − {fmtDate(r.date)} · {r.description} · {euro(r.amount)}
+                      {matchedIdsOf(r).length > 0 && ' · gekoppeld aan de bank'}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {parsed.warnings.length > 0 && (
             <ul className="mt-3 space-y-1">

@@ -2,16 +2,20 @@
  * Inkomen, uitgaven en gespaard per maand — los van Dexie en React zodat het
  * testbaar is (en zodat Vermogen dezelfde cijfers gebruikt als de grafieken).
  *
- * De regels, precies zoals ze altijd al waren in `useCashflowData`:
+ * Wat uitgave, inkomen of overboeking is, komt uit `txKind` (spending.js),
+ * dezelfde definitie als het dashboard en de andere grafieken:
  *  - lopende declaraties en uitbetalingen tellen niet mee (`countsInTotals`);
- *  - overboekingen tussen eigen rekeningen (rol 'transfer') vallen weg;
- *  - 'voorschot' is een verlegenheidscategorie en telt hier niet mee;
+ *  - overboekingen (rol of type 'transfer', en Voorschot) vallen weg;
  *  - een bijschrijving in een uitgavencategorie (retour, verkoop) is een
  *    *negatieve uitgave*, geen inkomen;
  *  - een bijschrijving in een inkomstencategorie is inkomen;
- *  - alle afschrijvingen zijn uitgaven.
+ *  - alle andere afschrijvingen zijn uitgaven.
+ *
+ * Eén uitzondering, alleen hier in de spaarberekening: beleggen in de
+ * seed-categorie Investeren (type 'expense') is vermogensopbouw. Het telt
+ * niet in `expenses` maar apart in `invested`, en daardoor als gespaard.
  */
-import { countsInTotals, VOORSCHOT_KEY } from './claims'
+import { txKind, spendingAmount, isInvestment } from './spending'
 
 /** 'YYYY-MM' voor een jaar/maand-paar. */
 export function monthKey(year, month) {
@@ -43,36 +47,26 @@ export function cashflowMonths({ window: venster = null, now = new Date() } = {}
  * @param catMap       { [key]: { type: 'income' | 'expense' | ... } }
  * @param transferKey  sleutel van de categorie met rol 'transfer' (of null)
  * @param months       [{ year, month }] — bepaalt de rijen én hun volgorde
- * @returns [{ year, month, income, expenses, saved, savingsRate, rate }]
+ * @returns [{ year, month, income, expenses, invested, saved, savingsRate, rate }]
  *
+ * `invested` is het netto belegde bedrag (Investeren); het zit niet in
+ * `expenses` en telt daardoor mee in `saved`.
  * `saved`/`savingsRate` zijn afgekapt op 0 voor de gestapelde balken;
  * `rate` is het eerlijke maandpercentage (negatief kan, null zonder inkomen).
  */
 export function cashflowPerMonth(txs, catMap, transferKey, months) {
   const emmers = new Map()
   for (const { year, month } of months ?? []) {
-    emmers.set(monthKey(year, month), { income: 0, expenses: 0 })
+    emmers.set(monthKey(year, month), { income: 0, expenses: 0, invested: 0 })
   }
 
   for (const tx of txs ?? []) {
-    if (!countsInTotals(tx)) continue
-    if (transferKey && tx.category === transferKey) continue
-    // Overboekingen (sparen, investeren) zijn geen uitgave én geen inkomen:
-    // het geld is er nog, het staat alleen ergens anders.
-    if (catMap?.[tx.category]?.type === 'transfer') continue
-    if (tx.category === VOORSCHOT_KEY) continue
-
-    const emmer = emmers.get(String(tx.date ?? '').slice(0, 7))
+    const emmer = emmers.get(String(tx?.date ?? '').slice(0, 7))
     if (!emmer) continue
-
-    const bedrag = Number(tx.amount) || 0
-    const catType = catMap?.[tx.category]?.type
-    if (tx.type === 'credit') {
-      if (catType === 'income') emmer.income += bedrag
-      else if (catType === 'expense') emmer.expenses -= bedrag   // retour/verkoop: minder uitgaven
-    } else if (tx.type === 'debit') {
-      emmer.expenses += bedrag
-    }
+    const kind = txKind(tx, catMap, transferKey)
+    if (kind === 'income') emmer.income += Number(tx.amount) || 0
+    else if (isInvestment(tx, catMap, transferKey)) emmer.invested += spendingAmount(tx, catMap, transferKey)
+    else if (kind === 'expense' || kind === 'refund') emmer.expenses += spendingAmount(tx, catMap, transferKey)
   }
 
   return (months ?? []).map(({ year, month }) => {
@@ -85,6 +79,7 @@ export function cashflowPerMonth(txs, catMap, transferKey, months) {
       month,
       income,
       expenses,
+      invested: emmer.invested,
       saved,
       savingsRate: income > 0 ? saved / income : 0,
       rate: income > 0 ? (income - expenses) / income : null,

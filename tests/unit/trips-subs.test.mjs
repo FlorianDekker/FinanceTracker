@@ -203,7 +203,7 @@ await t('bank telt de gedekte afschrijving mee, mine niet', () => {
   const txs = [
     { id: 1, date: '2026-07-22', amount: 30, type: 'debit', category: 'vakantie', subcategory: 'eten_drinken' },
     { id: 2, date: '2026-07-21', amount: 40, type: 'debit', category: 'vakantie', subcategory: 'vervoer' },
-    { id: 3, date: '2026-07-23', amount: 15, type: 'credit', category: 'bankoverschrijving', subcategory: '' },
+    { id: 3, date: '2026-07-23', amount: 15, type: 'credit', category: 'bankoverschrijving', subcategory: '', tripRole: 'settlement' },
   ]
   const c = K.tripCosts({ items, transactions: txs, from: '2026-07-21', to: '2026-07-23' })
   assert.equal(c.myCost, 55)

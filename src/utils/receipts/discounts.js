@@ -30,6 +30,15 @@ function tokensVanKorting(naam) {
   return nameKey(s).split(' ').filter(w => w.length >= 2 && !RUIS_WOORDEN.has(w) && !/^\d+$/.test(w))
 }
 
+/**
+ * Zegt de kortingsnaam iets over het product? Een kale "BONUS" of "25% KORTING"
+ * niet: zo'n naam mag nooit als geleerde koppeling worden onthouden, anders
+ * gaat voortaan elke "BONUS" op elke bon naar hetzelfde product.
+ */
+export function heeftOnderscheidendeNaam(naam) {
+  return tokensVanKorting(naam).length > 0
+}
+
 function tokensVanItem(item) {
   const sleutel = item?.nameKey || nameKey(item?.name)
   return sleutel.split(' ').filter(Boolean)
@@ -56,12 +65,15 @@ function scoreTokens(dTokens, iTokens) {
  * waar de korting bij hoort, of `null` als er geen (goede genoeg) match is.
  *
  * Volgorde: 1) een geleerde koppeling (`learned[discountNameKey]`) wint, mits
- * het product met die `nameKey` nog op deze bon staat — staat het er niet
- * (andere bon, ander assortiment), dan valt de heuristiek terug op stap 2.
- * Een geleerde waarde van `null` betekent "expliciet los": dat blijft zo.
+ * het product met die `nameKey` nog op deze bon staat én de korting er nog in
+ * past (de gekoppelde kortingen op één regel komen nooit boven de prijs) —
+ * anders valt de heuristiek terug op stap 2. Een geleerde waarde van `null`
+ * betekent "expliciet los": dat blijft zo. Geleerde koppelingen op een naam
+ * zonder onderscheidende woorden ("BONUS") tellen niet: die zijn te generiek.
  * 2) de tokenheuristiek: de beste score boven een drempel wint; bij gelijk-
  * spel wint het product dat nog geen andere korting heeft, zodat kortingen
- * zich niet allemaal op hetzelfde eerste product stapelen.
+ * zich niet allemaal op hetzelfde eerste product stapelen. Ook hier alleen
+ * regels waar de korting nog in past.
  *
  * @param {Array<object>} items      `receipt.items`
  * @param {Array<object>} discounts  `receipt.discounts` ({ name, amount })
@@ -71,29 +83,38 @@ function scoreTokens(dTokens, iTokens) {
 export function matchDiscounts(items, discounts, { learned = {} } = {}) {
   const lijst = Array.isArray(items) ? items : []
   const kortingen = Array.isArray(discounts) ? discounts : []
-  const bezet = new Set()   // items die al een korting hebben, voor de gelijkspel-regel
+  const bezet = new Set()     // items die al een korting hebben, voor de gelijkspel-regel
+  const gekoppeld = new Map() // item-index → al gekoppeld kortingsbedrag
+  const past = (idx, bedrag) => {
+    const prijs = Math.abs(Number(lijst[idx]?.price) || 0)
+    return (gekoppeld.get(idx) ?? 0) + bedrag <= prijs + 0.005
+  }
+  const koppel = (d, idx, bedrag) => {
+    bezet.add(idx)
+    gekoppeld.set(idx, (gekoppeld.get(idx) ?? 0) + bedrag)
+    return { ...d, itemIndex: idx }
+  }
 
   return kortingen.map(d => {
     const dKey = nameKey(d?.name)
-    const geleerd = dKey && Object.prototype.hasOwnProperty.call(learned, dKey) ? learned[dKey] : undefined
+    const dTokens = tokensVanKorting(d?.name)
+    const bedrag = Math.abs(Number(d?.amount) || 0)
+    const geleerd = dKey && dTokens.length > 0 && Object.prototype.hasOwnProperty.call(learned, dKey) ? learned[dKey] : undefined
 
     if (geleerd !== undefined) {
       if (geleerd === null) return { ...d, itemIndex: null }
-      const idx = lijst.findIndex(it => !it?.isDiscount && (it?.nameKey || nameKey(it?.name)) === geleerd)
-      if (idx !== -1) {
-        bezet.add(idx)
-        return { ...d, itemIndex: idx }
-      }
-      // geleerd product staat niet op déze bon: val terug op de heuristiek
+      // Staat het product vaker op de bon, dan de eerste regel waar de korting nog in past.
+      const idx = lijst.findIndex((it, i) => !it?.isDiscount && (it?.nameKey || nameKey(it?.name)) === geleerd && past(i, bedrag))
+      if (idx !== -1) return koppel(d, idx, bedrag)
+      // geleerd product staat niet (meer met ruimte) op déze bon: val terug op de heuristiek
     }
 
-    const dTokens = tokensVanKorting(d?.name)
     if (dTokens.length === 0) return { ...d, itemIndex: null }   // generieke "BONUS" zonder productnaam
 
     let beste = null
     let besteScore = 0
     lijst.forEach((it, idx) => {
-      if (it?.isDiscount) return
+      if (it?.isDiscount || !past(idx, bedrag)) return
       const score = scoreTokens(dTokens, tokensVanItem(it))
       if (score <= 0) return
       const beter = score > besteScore
@@ -101,10 +122,7 @@ export function matchDiscounts(items, discounts, { learned = {} } = {}) {
       if (beter) { besteScore = score; beste = idx }
     })
 
-    if (beste != null && besteScore >= DREMPEL) {
-      bezet.add(beste)
-      return { ...d, itemIndex: beste }
-    }
+    if (beste != null && besteScore >= DREMPEL) return koppel(d, beste, bedrag)
     return { ...d, itemIndex: null }
   })
 }

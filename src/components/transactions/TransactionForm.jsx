@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { addTransaction, updateTransaction, deleteTransaction, restoreTransaction } from '../../hooks/useTransactions'
+import { addTransaction, updateTransaction, deleteTransaction, restoreTransaction, bulkSetTrip } from '../../hooks/useTransactions'
 import { useCategories } from '../../hooks/useCategories'
 import { useToast } from '../../hooks/useToast'
 import { today } from '../../utils/formatters'
+import { parseAmountInput } from '../../utils/parsers/common'
 import { Sheet } from '../ui/Sheet'
 import { recordEvent } from '../../utils/merchantLearning'
 import { CategoryPicker, CategoryIcon } from '../categories/CategoryPicker'
 import { CLAIM_STATUS_LABELS, claimStatusOf, isPartialClaim } from '../../utils/claims'
-import { useSubmittedBatches } from '../../hooks/useClaims'
+import { detachPayout, refreshBatchTotals, useSubmittedBatches } from '../../hooks/useClaims'
 import { LinkPayoutSheet } from '../claims/LinkPayoutSheet'
 import { ReceiptRow } from '../receipts/ReceiptRow'
 import { useTrip, useTrips } from '../../hooks/useTrips'
@@ -27,6 +28,7 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
   const start = existing ?? prefill ?? {}
   const [date, setDate] = useState(start.date ?? today())
   const [amount, setAmount] = useState(start.amount != null && start.amount !== '' ? String(start.amount).replace('.', ',') : '')
+  const [amountError, setAmountError] = useState(null)
   const [type, setType] = useState(start.type ?? 'debit')
   const [category, setCategory] = useState(start.category ?? '')
   const [subcategory, setSubcategory] = useState(start.subcategory ?? '')
@@ -50,14 +52,23 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
   const selectedSub = selectedCat?.subs?.find(s => s.key === subcategory)
 
   async function handleSave() {
-    const amt = parseFloat(String(amount).replace(',', '.'))
-    if (!date || isNaN(amt) || !category) return
+    // '1.250,00' is 1250 en niet 1,25; een minteken of nul weigeren we: de
+    // richting kies je met Af/Bij.
+    const amt = parseAmountInput(amount)
+    if (amt == null || !(amt > 0)) {
+      setAmountError(amt == null ? 'Geen geldig bedrag, bijvoorbeeld 12,50 of 1.250,00.' : 'Het bedrag moet groter zijn dan 0; kies Af of Bij voor de richting.')
+      return
+    }
+    setAmountError(null)
+    if (!date || !category) return
     setSaving(true)
     const tx = { date, amount: amt, type, category, subcategory, note, claimStatus, tripId }
     if (!existing) tx.claimBatchId = null
     let savedId = existing?.id ?? null
     if (existing) {
       await updateTransaction(existing.id, tx)
+      // Een ingediende declaratie met een ander bedrag: batchtotaal bijwerken.
+      if (existing.claimBatchId != null) await refreshBatchTotals([existing.claimBatchId])
       // Learn from edits: record the category choice, with correction tracking.
       // Een deeldeclaratie heeft een synthetische notitie ("OV werk september
       // 2026"), geen merchant — die hoort niet in de learning.
@@ -121,7 +132,8 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
                 inputMode="decimal"
                 placeholder="0,00"
                 value={amount}
-                onChange={e => setAmount(e.target.value)}
+                onChange={e => { setAmount(e.target.value); setAmountError(null) }}
+                aria-invalid={amountError ? true : undefined}
                 className="w-full rounded-lg px-3 mt-1"
                 style={{ fontSize: '16px', background: 'var(--color-surface-2)', color: 'var(--color-text)', height: 40 }}
               />
@@ -146,6 +158,7 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
               </div>
             </div>
           </div>
+          {amountError && <p role="alert" className="text-xs text-red -mt-1">{amountError}</p>}
 
           {/* Category */}
           <div className="block">
@@ -245,6 +258,21 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
                 Declaratie-uitbetaling
                 <span className="block text-[11px] text-muted">Telt niet mee als inkomen</span>
               </span>
+              {existing && (
+                <button
+                  onClick={async () => {
+                    if (!window.confirm(
+                      'Uitbetaling loskoppelen? De bijschrijving telt daarna weer als inkomen. ' +
+                      'Hoort hij bij een afgehandelde batch, dan wordt die heropend en staan de declaraties weer op Ingediend.'
+                    )) return
+                    await detachPayout(existing.id)
+                    setClaimStatus(null)
+                  }}
+                  className="rounded-full px-3 py-1.5 text-[11px] font-semibold shrink-0 text-red bg-red-dim"
+                >
+                  Uitbetaling loskoppelen
+                </button>
+              )}
             </div>
           )}
 
@@ -306,7 +334,7 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
           setTripId(id)
           setTripOpen(false)
           // Bestaande transactie: meteen bewaren, ook als je het formulier daarna sluit.
-          if (existing?.id != null) await updateTransaction(existing.id, { tripId: id })
+          if (existing?.id != null) await bulkSetTrip([existing.id], id)
         }}
       />
 

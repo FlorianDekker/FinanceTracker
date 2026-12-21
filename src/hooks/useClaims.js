@@ -1,12 +1,17 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { recordEvent } from '../utils/merchantLearning'
+import { deleteTransaction } from './useTransactions'
 import {
   CLAIM_STATUSES,
   DEFAULT_CLAIM_EXPIRY_MONTHS,
+  batchExpectedTotal,
   claimStatusOf,
   defaultBatchName,
+  isClaim,
   isPartialClaim,
+  isPayout,
+  isSyntheticPartialClaim,
   outstandingClaims,
   round2,
   sumAmount,
@@ -59,7 +64,9 @@ export function useOutstandingClaims() {
 
 /** Markeert of ontmarkeert een bestaande transactie als declaratie. */
 export async function setClaimStatus(id, status) {
-  return db.transactions.update(id, { claimStatus: status ?? null })
+  if (status != null) return db.transactions.update(id, { claimStatus: status })
+  // Geen declaratie meer: dan ook uit zijn batch, en het batchtotaal bijwerken.
+  return unmarkClaim(id)
 }
 
 /** Alles wat met declaraties te maken heeft (inclusief de uitbetalingen). */
@@ -126,21 +133,53 @@ export async function changeClaimCategory(tx, category, subcategory = '') {
   }
 }
 
-/** Haalt de declaratiemarkering van een open transactie weg. */
+/**
+ * Zet `expectedTotal` van deze batches gelijk aan wat er nu in zit (zie
+ * `batchExpectedTotal`). Alleen ingediende batches: bij een afgehandelde is
+ * het totaal historie, en heropenen rekent hem opnieuw uit. Mag binnen een
+ * lopende Dexie-transactie, mits `transactions` en `claimBatches` in de scope
+ * zitten.
+ */
+export async function refreshBatchTotals(batchIds) {
+  const ids = [...new Set((batchIds ?? []).filter(id => id != null))]
+  for (const id of ids) {
+    const batch = await db.claimBatches.get(id)
+    if (!batch || batch.status !== 'submitted') continue
+    const total = batchExpectedTotal(await batchItemsQuery(id))
+    if (batch.expectedTotal !== total) await db.claimBatches.update(id, { expectedTotal: total })
+  }
+}
+
+/** Haalt de declaratiemarkering van een transactie weg (en hem uit zijn batch). */
 export async function unmarkClaim(id) {
-  return db.transactions.update(id, { claimStatus: null, claimBatchId: null })
+  return db.transaction('rw', db.transactions, db.claimBatches, async () => {
+    const tx = await db.transactions.get(id)
+    if (!tx) return 0
+    await db.transactions.update(id, { claimStatus: null, claimBatchId: null })
+    await refreshBatchTotals([tx.claimBatchId])
+    return 1
+  })
 }
 
 /**
  * "Toch geen declaratie", ongeacht de fase: de markering gaat eraf en het item
- * verlaat zijn batch (de batch houdt zijn expectedTotal — dat is wat je destijds
- * indiende). Een deeldeclaratie heeft zonder markering geen bestaansrecht: die
- * zou als losse bijschrijving de categorie blijven verlagen, dus die verdwijnt.
+ * verlaat zijn batch (een ingediende batch rekent zijn totaal opnieuw uit; een
+ * afgehandelde houdt wat je destijds indiende).
+ *
+ * Een synthetische deeldeclaratie (uit "Bedrag uit categorie declareren")
+ * heeft zonder markering geen bestaansrecht: die zou als losse bijschrijving
+ * de categorie blijven verlagen, dus die verdwijnt — via `deleteTransaction`,
+ * zodat een gekoppelde bon loskomt en de aanroeper de rij met een undo kan
+ * terugzetten. Een echte bankregel die als deeldeclaratie gemarkeerd was
+ * (zie `isSyntheticPartialClaim`) blijft staan en verliest alleen de markering.
+ *
+ * @returns { deleted: tx | null } — de verwijderde rij (voor de undo-toast)
  */
 export async function discardClaim(tx) {
-  if (!tx?.id) return
-  if (isPartialClaim(tx)) return db.transactions.delete(tx.id)
-  return unmarkClaim(tx.id)
+  if (!tx?.id) return { deleted: null }
+  if (isSyntheticPartialClaim(tx)) return { deleted: await deleteTransaction(tx.id) }
+  await unmarkClaim(tx.id)
+  return { deleted: null }
 }
 
 /**
@@ -160,7 +199,7 @@ export async function submitClaimBatch({ name, note = '', transactionIds }) {
       status: 'submitted',
       createdAt: now,
       submittedAt: now,
-      expectedTotal: sumAmount(txs),
+      expectedTotal: batchExpectedTotal(txs),
       paidTransactionId: null,
       paidAmount: null,
       paidAt: null,
@@ -208,14 +247,24 @@ export async function mergeClaimBatches(targetId, otherIds) {
     const all = await batchItemsQuery(targetId)
     const extra = `samengevoegd met ${others.map(b => b.name).join(', ')}`
     await db.claimBatches.update(targetId, {
-      expectedTotal: sumAmount(all),
+      expectedTotal: batchExpectedTotal(all),
       note: [String(target.note ?? '').trim(), extra].filter(Boolean).join(' · '),
     })
     return moved
   })
 }
 
-/** Zet alles uit de batch terug op open en verwijdert de batch. */
+// Alle bijschrijvingen die als uitbetaling aan deze batch hangen.
+function payoutsOfBatch(batchId) {
+  return db.transactions.where('claimStatus').equals('payout').filter(tx => tx.claimBatchId === batchId)
+}
+
+/**
+ * Zet alles uit de batch terug op open en verwijdert de batch. Een al
+ * gekoppelde uitbetaling wordt weer een gewone bijschrijving: anders bleef die
+ * als 'payout' naar een batch wijzen die niet meer bestaat en telde hij nooit
+ * meer als inkomen.
+ */
 export async function dissolveClaimBatch(batchId) {
   return db.transaction('rw', db.transactions, db.claimBatches, async () => {
     const items = await batchItemsQuery(batchId)
@@ -223,9 +272,27 @@ export async function dissolveClaimBatch(batchId) {
       await db.transactions.where('id').anyOf(items.map(t => t.id))
         .modify({ claimStatus: 'open', claimBatchId: null })
     }
+    await payoutsOfBatch(batchId).modify({ claimStatus: null, claimBatchId: null })
     await db.claimBatches.delete(batchId)
     return items.length
   })
+}
+
+/**
+ * "Uitbetaling loskoppelen" vanaf de bijschrijving zelf. Hoort hij bij een
+ * afgehandelde batch, dan is dat hetzelfde als die batch heropenen (de items
+ * gaan terug naar Ingediend). Hangt hij aan een ingediende batch of aan een
+ * batch die niet meer bestaat, dan wordt hij gewoon weer een bijschrijving.
+ */
+export async function detachPayout(transactionId) {
+  const tx = await db.transactions.get(transactionId)
+  if (!tx || !isPayout(tx)) return
+  const batch = tx.claimBatchId == null ? null : await db.claimBatches.get(tx.claimBatchId)
+  if (batch?.status === 'closed' && (batch.paidTransactionId == null || batch.paidTransactionId === tx.id)) {
+    await reopenClaimBatch(batch.id)
+    return
+  }
+  await db.transactions.update(transactionId, { claimStatus: null, claimBatchId: null })
 }
 
 /* ------------------------------------------------------------------ *
@@ -258,7 +325,10 @@ function learnFromRejections(decisions) {
 
 /** "Niet declareren" / afgekeurd, zonder dat er een betaling aan te pas komt. */
 export async function rejectClaims(decisions) {
-  await db.transaction('rw', db.transactions, () => applyRejections(decisions))
+  await db.transaction('rw', db.transactions, db.claimBatches, async () => {
+    await applyRejections(decisions)
+    await refreshBatchTotals((decisions ?? []).map(d => d.tx?.claimBatchId))
+  })
   learnFromRejections(decisions)
 }
 
@@ -266,26 +336,79 @@ export async function rejectClaims(decisions) {
  * Uitbetaling koppelen                                                 *
  * ------------------------------------------------------------------ */
 
-/** Alleen koppelen; de batch blijft ingediend tot je hem afsluit. */
-export async function attachPayoutToBatch({ batchId, transactionId }) {
-  return db.transactions.update(transactionId, { claimStatus: 'payout', claimBatchId: batchId })
+/**
+ * Controles vóór je een bijschrijving als uitbetaling aan een batch hangt.
+ * Binnen een lopende Dexie-transactie aanroepen.
+ *
+ * @param replacePayout  bewust een andere uitbetaling koppelen: de oude gaat
+ *                       eerst los (en telt weer als gewone bijschrijving)
+ * @returns { batch, payout }
+ */
+async function checkPayoutLink({ batchId, transactionId, replacePayout = false }) {
+  const batch = await db.claimBatches.get(batchId)
+  if (!batch) throw new Error('Deze declaratiebatch bestaat niet meer.')
+  if (batch.status !== 'submitted') {
+    throw new Error(batch.status === 'closed'
+      ? `"${batch.name}" is al afgehandeld. Heropen de batch als je een andere uitbetaling wilt koppelen.`
+      : `"${batch.name}" is nog niet ingediend.`)
+  }
+  const payout = await db.transactions.get(transactionId)
+  if (!payout) throw new Error('Deze transactie bestaat niet meer.')
+  if (payout.type !== 'credit') throw new Error('Een uitbetaling moet een bijschrijving zijn, geen afschrijving.')
+  if (isClaim(payout)) throw new Error('Deze bijschrijving is zelf een declaratie en kan geen uitbetaling zijn.')
+  if (isPayout(payout) && payout.claimBatchId != null && payout.claimBatchId !== batchId
+      && await db.claimBatches.get(payout.claimBatchId)) {
+    throw new Error('Deze bijschrijving is al de uitbetaling van een andere batch. Koppel hem daar eerst los.')
+  }
+  const anderen = (await payoutsOfBatch(batchId).toArray()).filter(tx => tx.id !== transactionId)
+  if (anderen.length) {
+    if (!replacePayout) {
+      throw new Error(`"${batch.name}" heeft al een uitbetaling. Koppel die eerst los of kies bewust voor vervangen.`)
+    }
+    await db.transactions.where('id').anyOf(anderen.map(tx => tx.id)).modify({ claimStatus: null, claimBatchId: null })
+  }
+  return { batch, payout }
+}
+
+/**
+ * Datum van de bijschrijving als tijdstip (lokale middernacht), voor `paidAt`.
+ * Valt terug op nu als de datum onleesbaar is.
+ */
+function paidAtOf(payout) {
+  const at = Date.parse(`${String(payout?.date ?? '').slice(0, 10)}T00:00:00`)
+  return Number.isFinite(at) ? at : Date.now()
+}
+
+/**
+ * Alleen koppelen; de batch blijft ingediend tot je hem afsluit. Dezelfde
+ * controles als `closeBatchWithPayout`.
+ */
+export async function attachPayoutToBatch({ batchId, transactionId, replacePayout = false }) {
+  return db.transaction('rw', db.transactions, db.claimBatches, async () => {
+    await checkPayoutLink({ batchId, transactionId, replacePayout })
+    return db.transactions.update(transactionId, { claimStatus: 'payout', claimBatchId: batchId })
+  })
 }
 
 /**
  * Sluit een batch af met de binnengekomen bulkbetaling.
+ *
+ * Weigert (met een foutmelding) een batch die niet ingediend is, een
+ * afschrijving of declaratie als uitbetaling, een bijschrijving die al de
+ * uitbetaling van een andere batch is, en een batch die al een andere
+ * uitbetaling heeft — tenzij `replacePayout`: dan gaat die oude eerst los.
+ *
  * @param rejections [{ tx, category, subcategory }] — de afgekeurde items
  * @param deferred   [tx] — nog niet betaald, maar ook niet afgekeurd: die gaan
  *                   terug naar Open (los van deze batch) om later opnieuw te
  *                   worden ingediend en aan een volgende betaling te hangen
  * @param note       extra regel op de batch (bijv. een verschil dat niet paste)
+ * @param replacePayout  zie hierboven
  * @returns { paid, rejected, deferred } aantallen
  */
-export async function closeBatchWithPayout({ batchId, transactionId, rejections = [], deferred = [], note = '' }) {
+export async function closeBatchWithPayout({ batchId, transactionId, rejections = [], deferred = [], note = '', replacePayout = false }) {
   return db.transaction('rw', db.transactions, db.claimBatches, async () => {
-    const batch = await db.claimBatches.get(batchId)
-    if (!batch) throw new Error('Deze declaratiebatch bestaat niet meer.')
-    const payout = await db.transactions.get(transactionId)
-    if (!payout) throw new Error('Deze transactie bestaat niet meer.')
+    const { batch, payout } = await checkPayoutLink({ batchId, transactionId, replacePayout })
 
     const items = await batchItemsQuery(batchId)
     const rejectedIds = new Set(rejections.map(r => r.tx.id))
@@ -306,7 +429,9 @@ export async function closeBatchWithPayout({ batchId, transactionId, rejections 
       status: 'closed',
       paidTransactionId: transactionId,
       paidAmount: round2(payout.amount),
-      paidAt: Date.now(),
+      // De datum van de bijschrijving, niet het moment van afronden: daar
+      // rekenen "uitbetaald op" en de gemiddelde doorlooptijd mee.
+      paidAt: paidAtOf(payout),
       note: [String(batch.note ?? '').trim(), extra].filter(Boolean).join(' · '),
     })
     return { paid: paidIds.length, rejected: rejections.length, deferred: deferredIds.size }
@@ -323,7 +448,13 @@ export async function closeBatchWithPayout({ batchId, transactionId, rejections 
  * staan (die was misschien juist gecorrigeerd).
  */
 export async function resubmitClaim(id) {
-  return db.transactions.update(id, { claimStatus: 'open', claimBatchId: null })
+  return db.transaction('rw', db.transactions, db.claimBatches, async () => {
+    const tx = await db.transactions.get(id)
+    if (!tx) return 0
+    await db.transactions.update(id, { claimStatus: 'open', claimBatchId: null })
+    await refreshBatchTotals([tx.claimBatchId])
+    return 1
+  })
 }
 
 /**
@@ -331,6 +462,10 @@ export async function resubmitClaim(id) {
  * afgerond: de uitbetaling wordt weer een gewone bijschrijving, alle items gaan
  * terug naar 'submitted' en de batch wacht opnieuw op een betaling. De categorie
  * van afgekeurde items blijft staan — die keuze was misschien juist.
+ *
+ * Het verwachte totaal wordt opnieuw uit de items afgeleid: wat bij het
+ * afsluiten naar "Later" ging (of later uit de batch is gehaald) zit er niet
+ * meer in, dus het oude totaal zou de volgende koppeling laten vastlopen.
  * @returns het aantal items dat terug naar 'submitted' ging
  */
 export async function reopenClaimBatch(batchId) {
@@ -342,12 +477,11 @@ export async function reopenClaimBatch(batchId) {
     if (items.length) {
       await db.transactions.where('id').anyOf(items.map(t => t.id)).modify({ claimStatus: 'submitted' })
     }
-    await db.transactions.where('claimStatus').equals('payout')
-      .filter(tx => tx.claimBatchId === batchId)
-      .modify({ claimStatus: null, claimBatchId: null })
+    await payoutsOfBatch(batchId).modify({ claimStatus: null, claimBatchId: null })
     await db.claimBatches.update(batchId, {
       status: 'submitted', paidTransactionId: null, paidAmount: null, paidAt: null,
     })
+    await refreshBatchTotals([batchId])
     return items.length
   })
 }

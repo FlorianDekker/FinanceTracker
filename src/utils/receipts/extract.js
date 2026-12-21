@@ -14,7 +14,7 @@ import { GROUP_KEYS, RECEIPT_GROUPS, normalizeGroup } from './groups'
 export const DEFAULT_BASE_URL = 'https://api.together.xyz/v1'
 export const DEFAULT_MODEL = 'Qwen/Qwen3.5-9B'
 export const TOLERANTIE = 0.05
-const TIMEOUT_MS = 60_000
+export const TIMEOUT_MS = 60_000
 const MAX_TOKENS = 8000
 const POGINGEN = 4        // together.ai geeft onder belasting regelmatig een 503 of verbreekt de verbinding
 
@@ -29,6 +29,19 @@ export class ReceiptExtractError extends Error {
     this.detail = opties.detail ?? null
   }
 }
+
+/**
+ * De API-sleutel gaat als Bearer-header mee, dus alleen naar https — met
+ * uitzondering van een lokale proxy op localhost/127.0.0.1/[::1].
+ */
+export function isVeiligeBaseUrl(url) {
+  let u
+  try { u = new URL(String(url ?? '').trim()) } catch { return false }
+  if (u.protocol === 'https:') return true
+  return u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)
+}
+
+export const ONVEILIGE_URL_MELDING = 'De URL van de AI-dienst moet met https:// beginnen (alleen localhost mag http://).'
 
 // ─── Prompt ──────────────────────────────────────────────────────
 
@@ -212,9 +225,7 @@ export function parseDate(v) {
   if (m) {
     let jaar = m[3]
     if (jaar.length === 2) jaar = String(2000 + Number(jaar))
-    // Nederlandse bonnen: dag eerst. Is het eerste getal > 12 dan is dat zeker.
-    const a = Number(m[1]); const b = Number(m[2])
-    if (a > 12 && b <= 12) return iso(jaar, m[2], m[1])
+    // Nederlandse bonnen: dag eerst.
     return iso(jaar, m[2], m[1])
   }
   return null
@@ -223,6 +234,9 @@ export function parseDate(v) {
 function iso(j, m, d) {
   const jaar = Number(j); const maand = Number(m); const dag = Number(d)
   if (!(jaar >= 1990 && jaar <= 2100) || !(maand >= 1 && maand <= 12) || !(dag >= 1 && dag <= 31)) return null
+  // Alleen bestaande kalenderdagen: 31-02 of 31-04 bestaat niet.
+  const d2 = new Date(Date.UTC(jaar, maand - 1, dag))
+  if (d2.getUTCMonth() !== maand - 1 || d2.getUTCDate() !== dag) return null
   return `${jaar}-${String(maand).padStart(2, '0')}-${String(dag).padStart(2, '0')}`
 }
 
@@ -289,23 +303,30 @@ export function normalizeReceipt(ruw) {
   }
 
   // Kortingen: het model mag ze los aanleveren én als negatieve regel. Beide
-  // meetellen zou dubbel aftrekken, dus dedupliceren op naam + bedrag.
+  // meetellen zou dubbel aftrekken. Alleen de negatieve regels worden daarom
+  // tegen de discounts-lijst weggestreept, met een telling per naam + bedrag:
+  // twee identieke kortingen ("2× BONUS AH KOFFIE 1,00") binnen `discounts`
+  // zijn echt twee kortingen en blijven allebei staan.
   const discounts = []
-  const gezien = new Set()
-  const voegToe = d => {
-    const amount = Math.abs(rond(d.amount ?? 0))
-    if (!amount) return
-    const sleutel = `${nameKey(d.name)}|${amount.toFixed(2)}`
-    if (gezien.has(sleutel)) return
-    gezien.add(sleutel)
-    discounts.push({ name: String(d.name ?? 'Korting').trim() || 'Korting', amount })
-  }
+  const telling = new Map()
+  const sleutelVan = (naam, amount) => `${nameKey(naam)}|${amount.toFixed(2)}`
   for (const d of toArray(bron.discounts ?? bron.kortingen)) {
     if (!d) continue
-    if (typeof d === 'number') { voegToe({ name: 'Korting', amount: d }); continue }
-    voegToe({ name: d.name ?? d.description ?? d.omschrijving ?? 'Korting', amount: parseAmount(d.amount ?? d.price ?? d.value ?? d.bedrag) })
+    const naam = typeof d === 'number' ? 'Korting' : (d.name ?? d.description ?? d.omschrijving ?? 'Korting')
+    const amount = Math.abs(rond((typeof d === 'number' ? d : parseAmount(d.amount ?? d.price ?? d.value ?? d.bedrag)) ?? 0))
+    if (!amount) continue
+    const sleutel = sleutelVan(naam, amount)
+    telling.set(sleutel, (telling.get(sleutel) ?? 0) + 1)
+    discounts.push({ name: String(naam ?? 'Korting').trim() || 'Korting', amount })
   }
-  for (const d of uitItems) voegToe(d)
+  for (const d of uitItems) {
+    const amount = Math.abs(rond(d.amount ?? 0))
+    if (!amount) continue
+    const sleutel = sleutelVan(d.name, amount)
+    const nogOver = telling.get(sleutel) ?? 0
+    if (nogOver > 0) { telling.set(sleutel, nogOver - 1); continue }
+    discounts.push({ name: String(d.name ?? 'Korting').trim() || 'Korting', amount })
+  }
 
   const bon = {
     merchant: String(bron.merchant ?? bron.store ?? bron.winkel ?? '').trim() || null,
@@ -430,6 +451,7 @@ async function chatCompletion({ baseUrl, apiKey, model, messages, jsonMode, denk
 
   const start = Date.now()
   let res
+  let tekst
   try {
     res = await fetch(url, {
       method: 'POST',
@@ -437,9 +459,13 @@ async function chatCompletion({ baseUrl, apiKey, model, messages, jsonMode, denk
       body: JSON.stringify(body),
       signal: ctrl.signal,
     })
+    // Binnen de try: de timeout moet ook een body dekken die blijft hangen
+    // nadat de headers al binnen zijn.
+    tekst = await res.text()
   } catch (err) {
     if (verlopen) {
-      throw new ReceiptExtractError('network', 'Het uitlezen duurde te lang (60 seconden). Probeer het opnieuw of maak een kleinere foto.', { cause: err })
+      const sec = Math.round((timeoutMs ?? TIMEOUT_MS) / 1000)
+      throw new ReceiptExtractError('network', `Het uitlezen duurde te lang (${sec} seconden). Probeer het opnieuw of maak een kleinere foto.`, { cause: err })
     }
     if (signal?.aborted) throw new ReceiptExtractError('network', 'Het uitlezen is afgebroken.', { cause: err })
     throw new ReceiptExtractError('network', 'Geen verbinding met de AI-dienst. Controleer je internetverbinding.', { cause: err })
@@ -448,7 +474,6 @@ async function chatCompletion({ baseUrl, apiKey, model, messages, jsonMode, denk
     signal?.removeEventListener?.('abort', doorgeven)
   }
 
-  const tekst = await res.text()
   if (!res.ok) throw foutVanStatus(res.status, tekst)
 
   let json
@@ -523,6 +548,7 @@ export async function extractReceipt({
   if (!apiKey) {
     throw new ReceiptExtractError('auth', 'Er is nog geen API-sleutel ingesteld. Vul hem in bij Instellingen → AI & bonnetjes.')
   }
+  if (!isVeiligeBaseUrl(baseUrl)) throw new ReceiptExtractError('auth', ONVEILIGE_URL_MELDING)
 
   const plaatjes = (images ?? []).filter(Boolean)
   const bontekst = typeof text === 'string' ? text.trim() : ''

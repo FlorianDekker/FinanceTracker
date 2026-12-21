@@ -83,6 +83,39 @@ await t('een omschrijving die over twee tekstregels breekt', () => {
   assert.equal(uit.rows[0].description, 'Heel lang avondeten met de hele groep in het centrum')
   assert.deepEqual(uit.warnings, [])
 })
+await t('een afgebroken deelnemerslijst (eindigt op een komma) wordt aan de vervolgregel geplakt', () => {
+  const uit = S.parseSplitserPdf([
+    'Expenses',
+    'Payer Description Amount Date Participants',
+    'Florian Diner €30.00 12-07-2026 Dani (€10.00), Florian (€10.00),',
+    'Yonathan (€10.00)',
+    'Dani Hummus €2.40 14-07-2026 Dani (€1.20), Florian (€1.20)',
+    'Total spent €32.40',
+  ])
+  assert.equal(uit.rows.length, 2)
+  assert.deepEqual(uit.rows[0].participants.map(p => p.name), ['Dani', 'Florian', 'Yonathan'], 'alle drie de deelnemers')
+  assert.equal(S.shareOf(uit.rows[0], 'Yonathan'), 10)
+  assert.equal(uit.rows[1].payer, 'Dani', 'het restant is niet aan de volgende regel geplakt')
+  assert.equal(uit.rows[1].description, 'Hummus')
+  assert.deepEqual(uit.warnings, [])
+})
+await t('waarschuwt per regel als de aandelen niet optellen tot het bedrag', () => {
+  const uit = S.parseSplitserPdf([
+    'Expenses',
+    'Florian Diner €30.00 12-07-2026 Dani (€10.00), Florian (€10.00)',
+    'Florian Broodje €5.50 12-07-2026 Dani (€1.83), Florian (€1.83), Yonathan (€1.84)',
+    'Total spent €35.50',
+  ])
+  assert.equal(uit.rows.length, 2)
+  assert.equal(S.shareSum(uit.rows[0]), 20)
+  assert.equal(uit.warnings.length, 1, 'alleen de regel die niet klopt; afronding per cent is exact')
+  assert.match(uit.warnings[0], /aandelen van "Diner".*€20\.00.*€30\.00/)
+})
+await t('de fixtures: alle aandelen tellen exact op (geen waarschuwing)', () => {
+  const brugge = S.parseSplitserPdf(readFileSync(new URL('../../docs/voorbeelden/splitser-brugge.txt', import.meta.url), 'utf8'))
+  for (const r of [...p.rows, ...brugge.rows]) assert.equal(S.shareSum(r), r.amount, r.description)
+  assert.ok(!brugge.warnings.some(w => /aandelen/.test(w)))
+})
 await t('waarschuwt als de som niet bij "Total spent" past', () => {
   const uit = S.parseSplitserPdf([
     'Expenses',

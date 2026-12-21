@@ -1,27 +1,33 @@
 // Registratie van alle grafieken plus het samenvoegen van de opgeslagen
 // voorkeuren. Staat los van ChartsPage zodat Instellingen dezelfde lijst en
 // dezelfde merge-regels gebruikt zonder de pagina te importeren.
-import { PaceChart } from './PaceChart'
-import { CashflowChart } from './CashflowChart'
-import { SavingsTrendChart } from './SavingsTrendChart'
-import { YearGrid } from './YearGrid'
-import { SpendingDonut } from './SpendingDonut'
-import { DailyChart } from './DailyChart'
-import { TrendsChart } from './TrendsChart'
-import { TopSpendingChart } from './TopSpendingChart'
-import { WeekdayChart } from './WeekdayChart'
-import { CompareChart } from './CompareChart'
-import { AverageChart } from './AverageChart'
-import { ForecastChart } from './ForecastChart'
-import { RecordsChart } from './RecordsChart'
-import { SubcategoryChart } from './SubcategoryChart'
-import { SubTrendsChart } from './SubTrendsChart'
-import { CalendarChart } from './CalendarChart'
-import { StreaksChart } from './StreaksChart'
-import { SubscriptionsChart } from './SubscriptionsChart'
-import { BudgetDriftChart } from './BudgetDriftChart'
-import { GroceryGroupsChart } from './GroceryGroupsChart'
-import { PriceHistoryChart } from './PriceHistoryChart'
+import { lazy } from 'react'
+
+// Elke grafiek is een eigen chunk die pas laadt als je de tab opent (de
+// service worker cachet ze vooraf, dus offline werkt het ook). ChartsPage
+// zet er een Suspense omheen.
+const lazyChart = (loader, naam) => lazy(() => loader().then(m => ({ default: m[naam] })))
+const PaceChart = lazyChart(() => import('./PaceChart'), 'PaceChart')
+const CashflowChart = lazyChart(() => import('./CashflowChart'), 'CashflowChart')
+const SavingsTrendChart = lazyChart(() => import('./SavingsTrendChart'), 'SavingsTrendChart')
+const YearGrid = lazyChart(() => import('./YearGrid'), 'YearGrid')
+const SpendingDonut = lazyChart(() => import('./SpendingDonut'), 'SpendingDonut')
+const DailyChart = lazyChart(() => import('./DailyChart'), 'DailyChart')
+const TrendsChart = lazyChart(() => import('./TrendsChart'), 'TrendsChart')
+const TopSpendingChart = lazyChart(() => import('./TopSpendingChart'), 'TopSpendingChart')
+const WeekdayChart = lazyChart(() => import('./WeekdayChart'), 'WeekdayChart')
+const CompareChart = lazyChart(() => import('./CompareChart'), 'CompareChart')
+const AverageChart = lazyChart(() => import('./AverageChart'), 'AverageChart')
+const ForecastChart = lazyChart(() => import('./ForecastChart'), 'ForecastChart')
+const RecordsChart = lazyChart(() => import('./RecordsChart'), 'RecordsChart')
+const SubcategoryChart = lazyChart(() => import('./SubcategoryChart'), 'SubcategoryChart')
+const SubTrendsChart = lazyChart(() => import('./SubTrendsChart'), 'SubTrendsChart')
+const CalendarChart = lazyChart(() => import('./CalendarChart'), 'CalendarChart')
+const StreaksChart = lazyChart(() => import('./StreaksChart'), 'StreaksChart')
+const SubscriptionsChart = lazyChart(() => import('./SubscriptionsChart'), 'SubscriptionsChart')
+const BudgetDriftChart = lazyChart(() => import('./BudgetDriftChart'), 'BudgetDriftChart')
+const GroceryGroupsChart = lazyChart(() => import('./GroceryGroupsChart'), 'GroceryGroupsChart')
+const PriceHistoryChart = lazyChart(() => import('./PriceHistoryChart'), 'PriceHistoryChart')
 
 /**
  * Alle beschikbare grafieken, in de volgorde waarin een nieuwe installatie ze

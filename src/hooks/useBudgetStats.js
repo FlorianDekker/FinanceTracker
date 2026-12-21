@@ -1,6 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { countsInTotals } from '../utils/claims'
+import { isSpending, spendingAmount } from '../utils/spending'
 import { useCategories } from './useCategories'
 
 export function useBudgetStats(year, month) {
@@ -22,14 +23,14 @@ export function useBudgetStats(year, month) {
     const spentBefore = {}
 
     for (const tx of allYearTxs) {
-      const catType = catMap[tx.category]?.type
-      // Skip income credits (salary) — they're not spending
-      if (tx.type === 'credit' && catType === 'income') continue
-      // Skip de overboekingscategorie (rol 'transfer') en alles van het type
-      // Overboeking (sparen, investeren): geen uitgave, het geld is er nog.
-      if (transferKey && tx.category === transferKey) continue
-      if (catType === 'transfer') continue
-      const amount = tx.type === 'credit' ? -tx.amount : tx.amount
+      // Eén definitie voor alle schermen (utils/spending.js): inkomen en
+      // overboekingen (rol of type 'transfer', Voorschot) tellen niet mee; een
+      // bijschrijving in een uitgavencategorie (retour, deeldeclaratie) is een
+      // negatieve uitgave. Investeren is in de seed type 'expense' en telt hier
+      // dus gewoon tegen zijn budget; alleen de spaarberekening (cashflow.js)
+      // telt beleggen als gespaard.
+      if (!isSpending(tx, catMap, transferKey)) continue
+      const amount = spendingAmount(tx, catMap, transferKey)
       const m = Number(tx.date.slice(5, 7))
       if (tx.date.startsWith(prefix)) {
         spent[tx.category] = (spent[tx.category] ?? 0) + amount

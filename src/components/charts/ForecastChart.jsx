@@ -1,29 +1,48 @@
+import { useLiveQuery } from 'dexie-react-hooks'
+import { db } from '../../db/db'
 import { useBudgetStats } from '../../hooks/useBudgetStats'
+import { useRecurring } from '../../hooks/useRecurring'
+import { useToday } from '../../hooks/useToday'
 import { euro } from '../../utils/formatters'
 import { useCategories } from '../../hooks/useCategories'
+import { volledigeMaanden } from '../../utils/budgetDrift'
+import { gemiddeldePerCategorie, voorspelMaand } from '../../utils/forecast'
 import { StatCard } from '../ui/StatCard'
+
+// Zoveel voorgaande maanden vormen het gemiddelde waarmee we de eerste dagen dempen.
+const HISTORIE_MAANDEN = 3
 
 export function ForecastChart({ year, month }) {
   const stats = useBudgetStats(year, month)
-  const { colors } = useCategories()
-  const now = new Date()
-  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1
+  const { colors, catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
+  const today = useToday()
+  const maand = `${year}-${String(month).padStart(2, '0')}`
+  const huidig = today.iso.slice(0, 7)
+  const isCurrentMonth = maand === huidig
   const daysInMonth = new Date(year, month, 0).getDate()
-  const todayDay = isCurrentMonth ? now.getDate() : daysInMonth
-  const ratio = todayDay / daysInMonth
+  // Verstreken dagen: lopende maand t/m vandaag, verleden alles, toekomst niets.
+  const todayDay = isCurrentMonth ? today.day : maand < huidig ? daysInMonth : 0
+
+  // Vaste lasten die deze maand nog komen (zelfde detectie als het dashboard).
+  const { open } = useRecurring(maand)
+
+  const historie = volledigeMaanden(HISTORIE_MAANDEN, maand)
+  const gemiddelden = useLiveQuery(
+    async () => gemiddeldePerCategorie(
+      await db.transactions.where('date').between(`${historie[0]}-01`, `${historie[historie.length - 1]}-31`, true, true).toArray(),
+      catMap, transferKey, historie,
+    ),
+    [historie[0], catMap, transferKey],
+  )
 
   const expenses = stats.filter(c => c.type === 'expense')
   const totalSpent = expenses.reduce((s, c) => s + c.spent, 0)
   const totalBudget = expenses.reduce((s, c) => s + c.budget, 0)
-  const predicted = ratio > 0 ? Math.round(totalSpent / ratio) : totalSpent
+  const voorspelling = voorspelMaand(expenses, { dag: todayDay, dagenInMaand: daysInMonth, open, gemiddelden: gemiddelden ?? new Map() })
+  const predicted = voorspelling.total
   const predictedDiff = predicted - totalBudget
-
-  const cats = expenses
-    .map(c => {
-      const forecast = ratio > 0 ? Math.round(c.spent / ratio) : c.spent
-      return { ...c, forecast, overBudget: c.budget > 0 && forecast > c.budget }
-    })
-    .sort((a, b) => b.forecast - a.forecast)
+  const cats = voorspelling.cats.sort((a, b) => b.forecast - a.forecast)
 
   const maxForecast = Math.max(...cats.map(c => c.forecast), 1)
 
@@ -91,11 +110,11 @@ export function ForecastChart({ year, month }) {
         })}
       </div>
 
-      {!isCurrentMonth && (
-        <div className="text-center text-muted text-xs mt-3">
-          Voorspelling is exacte eindstand (maand is voorbij)
-        </div>
-      )}
+      <div className="text-center text-muted text-xs mt-3">
+        {maand < huidig
+          ? 'Voorspelling is exacte eindstand (maand is voorbij)'
+          : 'Vaste lasten: betaald + nog verwacht. Overige: tempo van deze maand, gemengd met het gemiddelde van de vorige drie maanden.'}
+      </div>
     </div>
   )
 }

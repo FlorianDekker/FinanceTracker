@@ -16,6 +16,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useCategories } from '../../hooks/useCategories'
 import { db } from '../../db/db'
 import { StatCard } from '../ui/StatCard'
+import { useToday } from '../../hooks/useToday'
 
 ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip)
 
@@ -28,6 +29,7 @@ export function PaceChart({ year, month }) {
   const [showCats, setShowCats] = useState(false)
   const paceSetting = useLiveQuery(() => db.settings.get('paceExcluded'), [])
   const defaultPaceExcluded = useDefaultPaceExcluded()
+  const today = useToday()
   const paceExcluded = new Set(paceSetting?.value ?? defaultPaceExcluded)
   const expenseCats = categories.filter(c => c.type === 'expense')
 
@@ -45,8 +47,7 @@ export function PaceChart({ year, month }) {
   // dan tonen we neutraal wat je tot nu toe uitgaf.
   const heeftBudget = totalBudgetVariable > 0
 
-  const now = new Date()
-  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1
+  const isCurrentMonth = year === today.year && month === today.month
 
   const labels = Array.from({ length: daysInMonth }, (_, i) => i + 1)
 

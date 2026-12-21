@@ -1,7 +1,8 @@
 // ABN AMRO: tab-gescheiden .TAB/.TXT-export en de XLS/XLSX-export.
 // Ongewijzigd overgenomen uit het oude src/utils/parsers.js; het gedrag moet
 // identiek blijven aan wat er al in Florians database staat.
-import * as XLSX from 'xlsx'
+// SheetJS (xlsx, ~400 kB) laadt pas als er echt een Excel-bestand binnenkomt:
+// zie parseABNExcelBuffer. Zo zit hij niet in de hoofdbundel.
 
 // Parse date from ABN AMRO format: YYYYMMDD or DD-MM-YYYY
 export function parseABNDate(dateStr) {
@@ -112,7 +113,9 @@ export async function parseABNExcel(file) {
 }
 
 // Zelfde parser, maar met een al ingelezen ArrayBuffer (handig voor detectie/tests).
-export function parseABNExcelBuffer(buffer) {
+// Async: SheetJS wordt hier pas dynamisch geladen.
+export async function parseABNExcelBuffer(buffer) {
+  const XLSX = await import('xlsx')
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: false, raw: true })
   const sheet = workbook.Sheets[workbook.SheetNames[0]]
   const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' })

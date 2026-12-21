@@ -182,6 +182,10 @@ export function parseSplitserPdf(input) {
 
   // Tweede ronde: de uitgaven zelf. Een regel die niet matcht plakken we aan de
   // volgende — lange omschrijvingen breken in de PDF over twee tekstregels.
+  // Een regel die op een komma eindigt is áltijd onaf: dan is de lijst met
+  // deelnemers afgebroken ("Dani (€10.00), Florian (€10.00),") en staat de rest
+  // op de volgende tekstregel. Zo'n regel lijkt op zich geldig (met te weinig
+  // deelnemers), dus die proberen we niet los te lezen.
   const rows = []
   const overgeslagen = []
   let inExpenses = false
@@ -195,6 +199,7 @@ export function parseSplitserPdf(input) {
     if (parseKopDatum(regel)) continue
 
     const kandidaat = rest ? `${rest} ${regel}` : regel
+    if (kandidaat.endsWith(',')) { rest = kandidaat; continue }
     const rij = parseRegel(kandidaat, members)
     if (rij) {
       rows.push(rij)
@@ -226,6 +231,12 @@ export function parseSplitserPdf(input) {
     warnings.push(`De regels tellen op tot €${sumAmounts.toFixed(2)}, terwijl er "Total spent €${totalSpent.toFixed(2)}" staat.`)
   }
   for (const regel of overgeslagen) warnings.push(`Niet begrepen regel: "${regel}"`)
+  for (const rij of rows) {
+    const som = shareSum(rij)
+    if (Math.round(som * 100) !== Math.round(rij.amount * 100)) {
+      warnings.push(`De aandelen van "${rij.description}" (${rij.date}) tellen op tot €${som.toFixed(2)}, niet tot het bedrag €${rij.amount.toFixed(2)}. Mist er een deelnemer?`)
+    }
+  }
 
   return {
     name,
@@ -261,6 +272,11 @@ export function findDeletedRow(rows, totalSpent, balance = {}) {
   return passend.length === 1 ? passend[0] : null
 }
 
+/** Σ aandelen van alle deelnemers aan één regel; hoort gelijk te zijn aan het bedrag. */
+export function shareSum(row) {
+  return round2((row?.participants ?? []).reduce((s, p) => s + (Number(p?.share) || 0), 0))
+}
+
 /** Het aandeel van `naam` in één regel (0 als hij niet meedeed). */
 export function shareOf(row, naam) {
   if (!naam) return 0
@@ -293,9 +309,15 @@ export const rowKey = row => `${row?.date ?? ''}|${String(row?.description ?? ''
  * Bestaande regels blijven (met hun categorie en koppeling), nieuwe komen
  * erbij, regels die niet meer in de PDF staan verdwijnen.
  *
+ * Eerst op `rowKey` (datum + omschrijving + bedrag). Wat dan over is aan beide
+ * kanten matchen we nog op datum + bedrag, maar alleen als dat paar aan beide
+ * kanten precies één keer voorkomt: dan is het dezelfde uitgave met een
+ * aangepaste omschrijving (in Splitser hernoemd, of eerder verkeerd gelezen)
+ * en blijven categorie en koppeling behouden (`changed: true`).
+ *
  * @param {Array} bestaand  rijen uit `tripItems` (met id)
  * @param {Array} nieuw     rijen uit `parseSplitserPdf`
- * @returns {{ toAdd: Array, kept: Array<{id, row}>, keptIds: number[], toRemove: number[] }}
+ * @returns {{ toAdd: Array, kept: Array<{id, row, changed?}>, keptIds: number[], toRemove: number[] }}
  */
 export function diffSplitserRows(bestaand, nieuw) {
   const byKey = new Map()
@@ -304,14 +326,32 @@ export function diffSplitserRows(bestaand, nieuw) {
     if (!byKey.has(key)) byKey.set(key, [])
     byKey.get(key).push(rij)
   }
-  const toAdd = []
   const kept = []
+  const los = []
   for (const row of (nieuw ?? [])) {
     const lijst = byKey.get(rowKey(row))
     const hit = lijst?.shift()
     if (hit) kept.push({ id: hit.id, row })
+    else los.push(row)
+  }
+
+  // Tweede ronde: datum + bedrag, alleen bij een uniek paar.
+  const gebruikt = new Set(kept.map(k => k.id))
+  const datumBedrag = r => `${r?.date ?? ''}|${round2(r?.amount).toFixed(2)}`
+  const tel = (lijst) => lijst.reduce((m, r) => m.set(datumBedrag(r), (m.get(datumBedrag(r)) ?? 0) + 1), new Map())
+  const overBestaand = (bestaand ?? []).filter(r => !gebruikt.has(r.id))
+  const telBestaand = tel(overBestaand)
+  const telNieuw = tel(los)
+  const toAdd = []
+  for (const row of los) {
+    const sleutel = datumBedrag(row)
+    const hit = telBestaand.get(sleutel) === 1 && telNieuw.get(sleutel) === 1
+      ? overBestaand.find(r => datumBedrag(r) === sleutel)
+      : null
+    if (hit) kept.push({ id: hit.id, row, changed: true })
     else toAdd.push(row)
   }
+
   const gehouden = new Set(kept.map(k => k.id))
   const toRemove = (bestaand ?? []).filter(r => !gehouden.has(r.id)).map(r => r.id)
   return { toAdd, kept, keptIds: [...gehouden], toRemove }

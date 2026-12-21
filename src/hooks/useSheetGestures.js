@@ -48,6 +48,11 @@ export function useSheetGestures(onClose) {
   const sheetRef = useRef(null)
   const closingRef = useRef(false)
   const isTop = useIsTopSheet()
+  // onClose is vaak een inline functie: elke render een nieuwe. Via een ref
+  // blijven animateClose en het listener-effect hieronder stabiel, zodat de
+  // touch-listeners niet midden in een sleepbeweging opnieuw gebonden worden.
+  const onCloseRef = useRef(onClose)
+  useEffect(() => { onCloseRef.current = onClose }, [onClose])
 
   const animateClose = useCallback(() => {
     if (closingRef.current) return
@@ -64,9 +69,9 @@ export function useSheetGestures(onClose) {
     }
     setTimeout(() => {
       closingRef.current = false
-      onClose()
+      onCloseRef.current?.()
     }, 200)
-  }, [onClose])
+  }, [])
 
   // After mount: once the slide-up animation ends, clear it so inline transforms work
   useEffect(() => {

@@ -25,13 +25,10 @@ export function DailyChart({ year, month }) {
 
   if (!data) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
-  const { daily, daysInMonth, todayDay, average, total, includeVoorschot } = data
+  const { daily, daysInMonth, todayDay, average, total, piekDag, piekBedrag, includeVoorschot } = data
 
   const labels = Array.from({ length: todayDay }, (_, i) => i + 1)
   const amounts = daily.slice(0, todayDay)
-
-  const maxSpend = Math.max(...amounts, 1)
-  const highDay = amounts.indexOf(maxSpend) + 1
 
   const colors = amounts.map(v =>
     v === 0
@@ -140,7 +137,7 @@ export function DailyChart({ year, month }) {
             Dag {todayDay}/{daysInMonth}
           </span>
           <span className="text-[11px] tabular-nums" style={{ color: 'var(--color-muted)' }}>
-            Piekdag: {highDay}
+            Piekdag: {piekDag ?? '—'}
           </span>
         </div>
       </div>
@@ -163,12 +160,12 @@ export function DailyChart({ year, month }) {
       {/* Quick stats */}
       <div className="card overflow-hidden mb-4">
         <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--color-border)' }}>
-          <span className="text-sm" style={{ color: 'var(--color-text)' }}>Gem. per uitgavendag</span>
+          <span className="text-sm" style={{ color: 'var(--color-text)' }}>Gem. per dag</span>
           <span className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>{euro(average)}</span>
         </div>
         <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--color-border)' }}>
           <span className="text-sm" style={{ color: 'var(--color-text)' }}>Duurste dag</span>
-          <span className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>Dag {highDay} · {euro(maxSpend)}</span>
+          <span className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>{piekDag ? `Dag ${piekDag} · ${euro(piekBedrag)}` : '—'}</span>
         </div>
         <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--color-border)' }}>
           <span className="text-sm" style={{ color: 'var(--color-text)' }}>Transacties</span>

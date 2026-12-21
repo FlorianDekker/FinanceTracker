@@ -95,14 +95,28 @@ const tx = (date, amount, extra = {}) => ({ date, amount, type: 'debit', categor
     tx('2026-01-12', 25, { claimStatus: 'rejected' }),
     // overboeking en bijschrijving
     ...maanden.map(m => tx(`${m}-13`, 500, { category: 'bankoverschrijving' })),
-    tx('2026-01-14', 80, { type: 'credit' }),
     // buiten het venster
     tx('2025-12-10', 9999),
   ]
   const [rij] = berekenDrift(txs, [cats[0]], { maanden, transferKey: 'bankoverschrijving' })
   assert.deepEqual(rij.bedragen, [325, 300, 300, 300, 300, 300])
   assert.equal(rij.mediaanBedrag, 300)
-  ok('declaraties, overboekingen, bijschrijvingen en oudere maanden tellen niet mee')
+  ok('declaraties, overboekingen en oudere maanden tellen niet mee')
+}
+
+{
+  // Review: €200 uitgegeven en €120 retour = €80 op het dashboard; de drift
+  // stelde €200 voor. Ook een eigen overboekingscategorie telt niet.
+  const txs = maanden.flatMap(m => [
+    tx(`${m}-10`, 200),
+    tx(`${m}-12`, 120, { type: 'credit' }),
+    tx(`${m}-13`, 400, { category: 'sparen' }),
+  ])
+  const alles = [...cats, { key: 'sparen', label: 'Sparen', type: 'transfer', budget: 0 }]
+  const [rij] = berekenDrift(txs, alles, { maanden }).filter(r => r.key === 'boodschappen')
+  assert.equal(rij.mediaanBedrag, 80)
+  assert.equal(rij.voorstel, 80)
+  ok('drift telt net als het dashboard: retouren verlagen, overboekingen tellen niet')
 }
 
 console.log(`\n${n} checks`)

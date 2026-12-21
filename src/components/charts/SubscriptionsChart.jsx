@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useRecurring } from '../../hooks/useRecurring'
 import { useCategories } from '../../hooks/useCategories'
-import { euro, fmtDate } from '../../utils/formatters'
+import { euro, fmtDate, fmtMonthYear } from '../../utils/formatters'
 import { TransactionListSheet } from '../transactions/TransactionListSheet'
 import { StatCard } from '../ui/StatCard'
 
@@ -21,24 +21,30 @@ function Badge({ tone = 'oranje', children }) {
   )
 }
 
+function maandLabel(ym) {
+  const [y, m] = ym.split('-').map(Number)
+  return fmtMonthYear(y, m)
+}
+
 /**
- * Vaste lasten: alles wat elke maand terugkomt, met maand- en jaarbedrag,
- * een signaal als de prijs omhoog ging en als een afschrijving uitblijft.
+ * Vaste lasten: alles wat met een vast ritme terugkomt (maand, kwartaal,
+ * halfjaar, jaar), met maandequivalent en jaarbedrag, een signaal als de
+ * prijs omhoog ging en als een verwachte afschrijving uitblijft.
  */
 export function SubscriptionsChart() {
   const { colors } = useCategories()
-  const { loading, posten, maandTotaal, open } = useRecurring()
+  const { loading, posten, maandTotaal, jaarTotaal, open } = useRecurring()
   const [gekozen, setGekozen] = useState(null)
 
   if (loading) return <div className="flex items-center justify-center h-40 text-muted text-sm">Laden…</div>
 
   const gemist = posten.filter(p => p.gemist)
   const gestegen = posten.filter(p => p.verhoogd)
-  const maxBedrag = posten[0]?.amount ?? 1
+  const maxBedrag = Math.max(...posten.map(p => p.perMaand), 1)
 
   const delta = posten.length === 0
     ? 'nog niets gevonden'
-    : `${posten.length} posten · ${euro(maandTotaal * 12)} per jaar`
+    : `${posten.length} posten · ${euro(jaarTotaal)} per jaar`
 
   return (
     <div>
@@ -56,7 +62,10 @@ export function SubscriptionsChart() {
       <div data-chart-area className="card overflow-hidden">
         {posten.map((p, i) => {
           const color = colors[p.category] ?? '#8E8E93'
-          const breedte = Math.max((p.amount / maxBedrag) * 100, 3)
+          const breedte = Math.max((p.perMaand / maxBedrag) * 100, 3)
+          const status = p.paid ? 'betaald'
+            : p.verwacht ? `rond de ${p.verwachteDag}e`
+            : `volgende ${maandLabel(p.volgende)}`
           return (
             <button
               key={p.id}
@@ -74,14 +83,15 @@ export function SubscriptionsChart() {
                     {p.gemist && <Badge tone="rood">gemist</Badge>}
                   </div>
                   <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                    {p.interval === 1 ? '' : `${euro(p.amount)} per ${p.intervalLabel} · `}
                     {euro(p.perJaar)} per jaar · laatst {fmtDate(p.lastDate)}
                     {p.verhoogd && ` · +${euro(p.verschil)}`}
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>{euro(p.amount)}</div>
+                  <div className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-text)' }}>{euro(p.perMaand)}</div>
                   <div className="text-[10px]" style={{ color: p.paid ? 'var(--color-green)' : 'var(--color-muted)' }}>
-                    {p.paid ? 'betaald' : `rond de ${p.verwachteDag}e`}
+                    {status}
                   </div>
                 </div>
               </div>
@@ -92,8 +102,8 @@ export function SubscriptionsChart() {
 
       {posten.length === 0 && (
         <div className="text-center text-muted py-12 text-sm">
-          Nog geen terugkerende posten gevonden. Die verschijnen zodra een bedrag in twee
-          verschillende maanden in dezelfde (sub)categorie terugkomt.
+          Nog geen terugkerende posten gevonden. Die verschijnen zodra een bedrag met een
+          vast ritme (maand, kwartaal of jaar) terugkomt in dezelfde (sub)categorie.
         </div>
       )}
 
@@ -103,7 +113,7 @@ export function SubscriptionsChart() {
           accent={colors[gekozen.category] ?? '#8E8E93'}
           leading={<span className="text-2xl">{gekozen.icon}</span>}
           title={gekozen.label}
-          subtitle={`${euro(gekozen.amount)} per maand · ${gekozen.monthCount} maanden`}
+          subtitle={`${euro(gekozen.amount)} per ${gekozen.intervalLabel} · ${gekozen.monthCount} betalingen`}
           transactions={[...gekozen.transactions].reverse()}
           emptyText="Geen betalingen"
           showIcon={false}

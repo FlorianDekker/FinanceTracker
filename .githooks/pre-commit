@@ -1,0 +1,24 @@
+#!/bin/sh
+# Draait de controles voor elke commit. Aanzetten per kloon:
+#   git config core.hooksPath .githooks
+# Overslaan in nood: git commit --no-verify
+top="$(git rev-parse --show-toplevel)"
+cd "$top" || exit 1
+
+# Altijd: geen geheimen, back-ups of echte rekeningnummers in deze openbare repo.
+node tests/check-repo.mjs || {
+  echo "Commit tegengehouden: de repo-scan vond iets."
+  exit 1
+}
+
+# Lint en unit-tests alleen als de commit code, tests of configuratie raakt.
+if git diff --cached --name-only | grep -qE '^(src/|tests/|public/|package(-lock)?\.json$|[a-z]+\.config\.js$)'; then
+  if [ ! -d node_modules ]; then
+    echo "Let op: geen node_modules in deze kloon, lint en tests zijn overgeslagen. De CI op GitHub draait ze wel."
+    exit 0
+  fi
+  npm run --silent lint && npm test --silent > /dev/null || {
+    echo "Commit tegengehouden: lint of tests slagen niet. Draai 'npm run lint' en 'npm test' voor de details."
+    exit 1
+  }
+fi

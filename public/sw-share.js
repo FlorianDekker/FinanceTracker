@@ -36,14 +36,17 @@ function openShareDb() {
   })
 }
 
-async function bewaarGedeeldBestand(db, file) {
+async function bewaarGedeeldBestand(db, file, batchId, receivedAt) {
   await new Promise((resolve, reject) => {
     const tx = db.transaction(SHARE_STORE_NAME, 'readwrite')
     tx.objectStore(SHARE_STORE_NAME).add({
       file,
       name: file.name || '',
       type: file.type || '',
-      receivedAt: Date.now(),
+      receivedAt,
+      // Alle bestanden van één deelactie delen dit id: de app maakt er één
+      // bon van (meerdere foto's) of een bon per PDF, los van andere acties.
+      batchId,
     })
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
@@ -64,10 +67,12 @@ async function verwerkGedeeldeBon(event) {
     }
   }
 
+  const receivedAt = Date.now()
+  const batchId = `${receivedAt}-${Math.random().toString(36).slice(2, 10)}`
   const db = await openShareDb()
   try {
     for (const file of files) {
-      await bewaarGedeeldBestand(db, file)
+      await bewaarGedeeldBestand(db, file, batchId, receivedAt)
     }
   } finally {
     db.close()
@@ -76,11 +81,32 @@ async function verwerkGedeeldeBon(event) {
   return Response.redirect(`${SHARE_TARGET_PATH}?share=1`, 303)
 }
 
+// Een formulier op een andere website mag niet ongevraagd "bonnen" bij ons
+// afleveren. We weigeren daarom alleen wat aantoonbaar van een vreemde
+// http(s)-origin komt. Geen header, een onleesbare waarde of de letterlijke
+// "null" laten we door: het deelmenu van Android stuurt afhankelijk van de
+// Chrome-versie de eigen origin, niets of "null" mee, en een echte deelactie
+// weigeren is erger dan een rommelbon die je zo weer weggooit.
+function vanVreemdeSite(waarde) {
+  if (!waarde || waarde === 'about:client' || waarde === 'null') return false
+  try {
+    const url = new URL(waarde)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+    return url.origin !== self.location.origin
+  } catch {
+    return false
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'POST') return
   const url = new URL(request.url)
   if (!url.pathname.endsWith(SHARE_TARGET_PATH)) return
+  if (vanVreemdeSite(request.headers.get('Origin')) || vanVreemdeSite(request.referrer || request.headers.get('Referer'))) {
+    event.respondWith(Response.redirect(`${SHARE_TARGET_PATH}?share=1&shareError=1`, 303))
+    return
+  }
 
   event.respondWith(
     verwerkGedeeldeBon(event).catch(() =>

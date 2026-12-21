@@ -16,10 +16,10 @@ import { euro, euroCompact } from '../../utils/formatters'
 import { MONTHS } from '../../constants/categories'
 import { useCategories } from '../../hooks/useCategories'
 import { tooltipTheme, tickTheme, gridTheme } from '../../utils/theme'
+import { useToday } from '../../hooks/useToday'
 
 ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip)
 
-const now = new Date()
 
 // Distinct colors that work well together regardless of parent category
 const DISTINCT_SUB_COLORS = [
@@ -47,8 +47,9 @@ export function SubTrendsChart() {
   const catsWithSubs = allCategories.filter(c => c.type === 'expense' && c.subs?.length > 0)
   const activeCat = selectedCat || catsWithSubs[0]?.key || ''
 
-  const year = now.getFullYear()
-  const currentMonth = now.getMonth()
+  const today = useToday()
+  const year = today.year
+  const currentMonth = today.month - 1
 
   const txs = useLiveQuery(
     () => db.transactions.where('date').startsWith(`${year}-`).filter(countsInTotals).toArray(),

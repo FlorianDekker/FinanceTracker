@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { TransactionListSheet } from '../transactions/TransactionListSheet'
 import { Sheet } from '../ui/Sheet'
 import { euro, fmtTimestamp } from '../../utils/formatters'
-import { claimStatusOf, round2, sumAmount } from '../../utils/claims'
+import { batchExpectedTotal, claimStatusOf, round2, sumAmount } from '../../utils/claims'
 import { dissolveClaimBatch, mergeClaimBatches, reopenClaimBatch, useBatchItems, useSubmittedBatches } from '../../hooks/useClaims'
 
 /**
@@ -20,9 +20,11 @@ export function BatchSheet({ batch, onClose, onSelectItem }) {
   const submitted = useSubmittedBatches()
   const anderen = (submitted ?? []).filter(b => b.id !== batch.id)
   const [mergeOpen, setMergeOpen] = useState(false)
+  // Wat er nu in de batch zit; de opgeslagen kopie alleen zolang dat laadt.
+  const verwacht = items ? batchExpectedTotal(items) : (batch.expectedTotal ?? 0)
 
   async function handleMerge(other) {
-    const totaal = round2((batch.expectedTotal ?? 0) + (other.expectedTotal ?? 0))
+    const totaal = round2(verwacht + (other.expectedTotal ?? 0))
     if (!window.confirm(
       `"${other.name}" samenvoegen met "${batch.name}"? Eén batch van ${euro(totaal)}; de naam "${batch.name}" blijft.`
     )) return
@@ -50,7 +52,7 @@ export function BatchSheet({ batch, onClose, onSelectItem }) {
   const subtitle = batch.status === 'closed'
     ? `Uitbetaald ${fmtTimestamp(batch.paidAt)} · ${euro(batch.paidAmount ?? 0)}` +
       (rejected.length ? ` · ${euro(sumAmount(rejected))} afgekeurd` : '')
-    : `Ingediend ${fmtTimestamp(batch.submittedAt)} · ${euro(batch.expectedTotal ?? 0)}`
+    : `Ingediend ${fmtTimestamp(batch.submittedAt)} · ${euro(verwacht)}`
 
   return (
     <>

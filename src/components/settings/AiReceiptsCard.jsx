@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
+import { ONVEILIGE_URL_MELDING, isVeiligeBaseUrl } from '../../utils/receipts/extract'
 import {
   GROUP_OVERRIDES_SETTING,
   MODEL_OPTIONS,
@@ -59,6 +60,7 @@ export function AiReceiptsCard({ onStatus }) {
   const groupOverrides = useLiveQuery(getGroupOverrides, [], {})
   const geleerdCount = Object.keys(groupOverrides ?? {}).length
   const [baseUrl, setBaseUrl] = useState('')
+  const [urlFout, setUrlFout] = useState(null)
   const [apiKey, setApiKey] = useState('')
   const [toonKey, setToonKey] = useState(false)
   const [test, setTest] = useState(null)
@@ -86,10 +88,25 @@ export function AiReceiptsCard({ onStatus }) {
     const p = PROVIDER_PRESETS.find(x => x.id === id)
     if (!p || !p.baseUrl) return
     setBaseUrl(p.baseUrl)
+    setUrlFout(null)
     await setAiConfig({ baseUrl: p.baseUrl, model: p.model || ai.model })
   }
 
+  // De sleutel gaat mee in elke aanroep: alleen https (of een lokale proxy).
+  function urlKlopt(waarde) {
+    const url = waarde.trim()
+    const ok = !url || isVeiligeBaseUrl(url)
+    setUrlFout(ok ? null : ONVEILIGE_URL_MELDING)
+    return ok
+  }
+
+  async function bewaarUrl() {
+    if (!urlKlopt(baseUrl)) return
+    await setAiConfig({ baseUrl: baseUrl.trim() })
+  }
+
   async function testVerbinding() {
+    if (!urlKlopt(baseUrl)) return
     setBezig(true)
     setTest(null)
     try {
@@ -138,11 +155,13 @@ export function AiReceiptsCard({ onStatus }) {
             type="url"
             value={baseUrl}
             onChange={e => setBaseUrl(e.target.value)}
-            onBlur={() => setAiConfig({ baseUrl: baseUrl.trim() })}
+            onBlur={bewaarUrl}
+            aria-invalid={urlFout ? true : undefined}
             placeholder="https://api.together.xyz/v1"
             className="w-full rounded-lg px-3 py-2 mt-2"
             style={{ fontSize: '16px', background: 'var(--color-surface-2)', color: 'var(--color-text)' }}
           />
+          {urlFout && <div className="text-xs text-red mt-1.5">{urlFout}</div>}
         </div>
 
         {/* API-sleutel */}

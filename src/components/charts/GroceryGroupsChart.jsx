@@ -8,7 +8,7 @@ import { euro, euroCompact, fmtDate } from '../../utils/formatters'
 import { MONTHS } from '../../constants/categories'
 import { chartColors, gridTheme, tickTheme, tooltipTheme } from '../../utils/theme'
 import { groupColor, groupIcon, groupLabel } from '../../utils/receipts/groups'
-import { berekenDekking, dekkingCategorieKeys, groepTotalen, groepenPerMaand, laatsteMaanden, maandVan } from '../../utils/receipts/insights'
+import { berekenDekking, dekkingCategorieKeys, groepBedrag, groepTotalen, groepenPerMaand, laatsteMaanden, maandVan } from '../../utils/receipts/insights'
 import { StatCard } from '../ui/StatCard'
 import { Sheet } from '../ui/Sheet'
 
@@ -24,10 +24,10 @@ function maandLabel(ym) {
 
 /* ---------------- de regels achter één groep ---------------- */
 
-// `netPrice` (na een gekoppelde korting) is leidend, met `price` als terugval
-// voor bonnen die nog niet zijn doorgerekend — zelfde regel als in insights.js,
+// `groepBedrag` uit insights.js: na gekoppelde korting én na het aandeel in losse kortingen,
+// met `price` als terugval voor bonnen die nog niet zijn doorgerekend,
 // zodat deze lijst optelt tot hetzelfde totaal als de donut erboven.
-const netto = i => Math.abs(i.netPrice ?? i.price ?? 0)
+const netto = groepBedrag
 
 function GroepSheet({ groep, items, ym, onClose }) {
   const rijen = [...items]

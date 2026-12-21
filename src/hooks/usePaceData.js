@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { countsInTotals } from '../utils/claims'
 import { useCategories } from './useCategories'
+import { useToday } from './useToday'
 
 const EXCL_SUBCATEGORY = 'belasting'
 
@@ -28,6 +29,7 @@ export function usePaceData(year, month) {
   const { categories, catMap, getByRole } = useCategories()
   const uncategorizedKey = getByRole('uncategorized')?.key ?? 'overige_kosten'
   const defaultExcluded = useDefaultPaceExcluded()
+  const today = useToday()
 
   const data = useLiveQuery(async () => {
     if (!year || !month) return null
@@ -46,10 +48,9 @@ export function usePaceData(year, month) {
 
   const { txs, excluded } = data
 
-  const now = new Date()
   const daysInMonth = new Date(year, month, 0).getDate()
-  const todayDay = (year === now.getFullYear() && month === now.getMonth() + 1)
-    ? now.getDate()
+  const todayDay = (year === today.year && month === today.month)
+    ? today.day
     : daysInMonth
 
   // Sum variable budget

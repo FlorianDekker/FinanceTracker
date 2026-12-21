@@ -8,6 +8,7 @@ import { EmojiPickerLite } from '../ui/EmojiPickerLite'
 import { ColorPalette } from '../ui/ColorPalette'
 import { CategoryPicker, CategoryIcon } from './CategoryPicker'
 import { DEFAULT_CATEGORY_COLOR, DEFAULT_CATEGORY_ICON } from '../../constants/categories'
+import { saveCategoryWithSubs } from './saveCategory'
 
 const TYPES = [
   { value: 'expense', label: 'Uitgave' },
@@ -46,7 +47,7 @@ export function CategoryEditSheet({ open, cat, onClose, onCreated, defaultType }
 }
 
 function EditBody({ cat, onClose, onCreated, defaultType }) {
-  const { allCategories, addCategory, updateCategory, archiveCategory } = useCategories()
+  const { allCategories, addCategory, archiveCategory } = useCategories()
   const isNew = !cat
 
   const [label, setLabel] = useState(cat?.label ?? '')
@@ -132,7 +133,9 @@ function EditBody({ cat, onClose, onCreated, defaultType }) {
         if (onCreated) onCreated(key)
         else onClose()
       } else {
-        await updateCategory(cat.key, patch)
+        // Verwijderde subcategorieën ook van de transacties af halen, in
+        // dezelfde Dexie-transactie als de categorie zelf.
+        await saveCategoryWithSubs(cat, patch)
         onClose()
       }
     } catch (err) {

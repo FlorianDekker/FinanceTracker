@@ -3,8 +3,10 @@ import { Sheet } from '../ui/Sheet'
 import { CategoryIcon, CategoryPicker } from '../categories/CategoryPicker'
 import { CategoryChoiceRow } from './RejectClaimSheet'
 import { useCategories } from '../../hooks/useCategories'
+import { useToast } from '../../hooks/useToast'
+import { restoreTransaction } from '../../hooks/useTransactions'
 import { euro, fmtDate } from '../../utils/formatters'
-import { CLAIM_STATUS_LABELS, claimAgeLabel, claimStatusOf, isPartialClaim } from '../../utils/claims'
+import { CLAIM_STATUS_LABELS, claimAgeLabel, claimStatusOf, isPartialClaim, isSyntheticPartialClaim } from '../../utils/claims'
 import { changeClaimCategory, discardClaim, resubmitClaim } from '../../hooks/useClaims'
 
 // Zolang de declaratie loopt mag de categorie nog wisselen: een ingediende bon
@@ -23,6 +25,9 @@ const WEGHAAL_TEKST = {
   rejected: 'Markering weghalen? De uitgave telt al mee; alleen het label en de plek in de batch verdwijnen.',
 }
 const WEGHAAL_TEKST_DEEL = 'Deeldeclaratie verwijderen? De uitgaven in deze categorie tellen daarna weer volledig mee.'
+// Een echte bijschrijving (bankregel) die als deeldeclaratie gemarkeerd was:
+// die blijft bestaan, alleen de markering gaat eraf.
+const WEGHAAL_TEKST_DEEL_ECHT = 'Toch geen declaratie? De bijschrijving blijft staan en telt weer als gewone correctie op deze categorie.'
 
 /**
  * Detail van één declaratie. Bij een open item kun je hem hier alsnog uit de
@@ -40,11 +45,20 @@ export function ClaimItemSheet({ tx, onClose, onReject }) {
   const status = claimStatusOf(tx)
   const wijzigbaar = CATEGORIE_WIJZIGBAAR.has(status)
   const partial = isPartialClaim(tx)
+  const synthetisch = isSyntheticPartialClaim(tx)
+  const showToast = useToast()
 
   async function handleUnmark() {
-    if (!window.confirm(partial ? WEGHAAL_TEKST_DEEL : WEGHAAL_TEKST[status])) return
-    await discardClaim(tx)
+    const tekst = synthetisch ? WEGHAAL_TEKST_DEEL : partial ? WEGHAAL_TEKST_DEEL_ECHT : WEGHAAL_TEKST[status]
+    if (!window.confirm(tekst)) return
+    const { deleted } = await discardClaim(tx)
     onClose()
+    if (deleted) {
+      showToast('Deeldeclaratie verwijderd', {
+        actionLabel: 'Herstel',
+        onAction: () => restoreTransaction(deleted),
+      })
+    }
   }
 
   async function handleResubmit() {
@@ -53,7 +67,7 @@ export function ClaimItemSheet({ tx, onClose, onReject }) {
     onClose()
   }
 
-  const weghaalLabel = partial ? 'Deeldeclaratie verwijderen' : status === 'open' ? 'Markering weghalen' : 'Toch geen declaratie'
+  const weghaalLabel = synthetisch ? 'Deeldeclaratie verwijderen' : status === 'open' ? 'Markering weghalen' : 'Toch geen declaratie'
   const weghaalKnop = WEGHAALBAAR.has(status) && (
     <button onClick={handleUnmark} className="w-full text-red text-sm bg-red-dim rounded-xl py-2.5">
       {weghaalLabel}

@@ -59,10 +59,30 @@ function valid(y, m, d) {
 /* ── Bedragen ─────────────────────────────────────────────────────────── */
 
 /**
- * Leest een bedrag uit tekst. Bepaalt zelf welk teken het decimaalteken is:
- * staan er een punt én een komma in, dan is de laatste het decimaalteken;
- * staat er één teken met drie cijfers erachter, dan is het een duizendtalteken.
- * `decimal: ','` of `'.'` dwingt de keuze af (ING/Rabobank zijn altijd komma).
+ * Kiest in auto-modus het decimaalteken van een kaal getal (zonder teken).
+ * - punt én komma: de laatste is het decimaalteken ('1.234,56', '1,234.56');
+ * - hetzelfde teken vaker dan eens: duizendtallen ('1.000.000');
+ * - één teken met precies drie cijfers erachter: duizendtal ('1.000', '1,000'),
+ *   behalve als er vóór het teken niets of alleen nul staat ('0,125', '.125');
+ * - anders is het het decimaalteken ('12,5', '1000.00').
+ * Punt en komma gedragen zich hierin gelijk.
+ */
+function guessDecimal(s) {
+  const lastComma = s.lastIndexOf(',')
+  const lastDot = s.lastIndexOf('.')
+  if (lastComma >= 0 && lastDot >= 0) return lastComma > lastDot ? ',' : '.'
+  const sep = lastComma >= 0 ? ',' : lastDot >= 0 ? '.' : null
+  if (!sep) return '.'
+  const other = sep === ',' ? '.' : ','
+  if (s.indexOf(sep) !== s.lastIndexOf(sep)) return other
+  const [voor, na] = s.split(sep)
+  return na.length === 3 && !/^0*$/.test(voor) ? other : sep
+}
+
+/**
+ * Leest een bedrag uit tekst. Bepaalt in auto-modus zelf welk teken het
+ * decimaalteken is (zie guessDecimal). `decimal: ','` of `'.'` dwingt de
+ * keuze af (ING/Rabobank zijn altijd komma).
  */
 export function parseAmount(value, decimal = 'auto') {
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0
@@ -78,15 +98,7 @@ export function parseAmount(value, decimal = 'auto') {
   if (s.startsWith('-')) { negative = true }
   s = s.replace(/[-+]/g, '')
 
-  const lastComma = s.lastIndexOf(',')
-  const lastDot = s.lastIndexOf('.')
-  let dec = decimal
-  if (dec === 'auto') {
-    if (lastComma >= 0 && lastDot >= 0) dec = lastComma > lastDot ? ',' : '.'
-    else if (lastComma >= 0) dec = s.length - lastComma - 1 === 3 && lastComma > 0 ? '.' : ','
-    else dec = '.'
-  }
-
+  const dec = decimal === 'auto' ? guessDecimal(s) : decimal
   const thousand = dec === ',' ? '.' : ','
   s = s.split(thousand).join('')
   if (dec === ',') s = s.replace(',', '.')
@@ -94,6 +106,33 @@ export function parseAmount(value, decimal = 'auto') {
   const n = Number(s)
   if (!Number.isFinite(n)) return 0
   return negative ? -n : n
+}
+
+/**
+ * Bedrag dat iemand zelf intypt (transactieformulier): '12,50', '1.250,00',
+ * '€ 1.250', '12.5'. Strenger dan parseAmount: alleen cijfers, punt, komma,
+ * spaties, € en een voorteken; anders null. Het teken blijft staan, zodat de
+ * aanroeper een negatief bedrag kan weigeren.
+ */
+export function parseAmountInput(value) {
+  const s = String(value ?? '').replace(/[\s€]/g, '')
+  const m = s.match(/^([-+]?)(.*)$/)
+  const kaal = m[2]
+  // Toegestaan: '1250', '12,5', '12.50', '1.250', '1.250,00', '1,250.00', ',50'.
+  // Niet: '1,2,3', '12.5.3', '12,345', '12.3456' — liever een melding dan stil
+  // een bedrag dat duizend keer te groot is.
+  // Punt als duizendtal, komma als decimaal (Nederlands):
+  const nl = /^(?:\d{1,3}(?:[.]\d{3})+|\d+)?(?:,\d{1,2})?$/
+  // Punt als decimaal; komma als duizendtal alleen mét een punt-decimaal erachter
+  // ('1,250.00'): een losse '12,345' is hier eerder een typefout dan twaalfduizend.
+  const en = /^(?:\d{1,3}(?:,\d{3})+[.]\d{1,2}|\d*[.]\d{1,2})$/
+  if (!kaal || !/\d/.test(kaal)) return null
+  let n
+  if (nl.test(kaal)) n = Number(kaal.replace(/[.]/g, '').replace(',', '.'))
+  else if (en.test(kaal)) n = Number(kaal.replace(/,/g, ''))
+  else return null
+  if (!Number.isFinite(n)) return null
+  return m[1] === '-' ? -n : n
 }
 
 /* ── Merchant / omschrijving ──────────────────────────────────────────── */
