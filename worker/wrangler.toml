@@ -1,0 +1,14 @@
+# Cloudflare Worker: doorgeefluik voor de AH-koppeling. Zie docs/ah-koppeling.md.
+# Hier staan geen geheimen in. Het adres dat Cloudflare je geeft vul je in de app in, niet hier.
+name = "ft-ah"
+main = "ah-proxy.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Geen logboek: tokens en bonnen gaan er alleen doorheen.
+[observability]
+enabled = false
+
+[vars]
+# Alleen de app zelf mag aankloppen. Voeg http://localhost:5173 toe om lokaal te ontwikkelen.
+ALLOWED_ORIGINS = "https://floriandekker.github.io"

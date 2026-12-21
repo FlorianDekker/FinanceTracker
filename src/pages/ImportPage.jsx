@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { parseBankFile, parseGenericCsv, BANK_LABELS } from '../utils/parsers'
 import { categorizeWithLearning, SALARY_THRESHOLD } from '../utils/categorizer'
 import { getExistingTransactions, splitDuplicates, saveImport } from '../utils/importHelpers'
+import { koppelLosseAhBonnen } from '../utils/ah/sync'
 import { markOwnTransfers, collectKnownAccounts } from '../utils/ownTransfers'
 import { addOwnName, useOwnNames } from '../components/settings/OwnNamesSheet'
 import { withRecentHistory } from '../utils/merchantLearning'
@@ -254,6 +255,8 @@ export function ImportPage() {
       // pas leren: een categorie die je in de review aanpast telt zo één keer
       // (als correctie, via _originalCategory), en niet als je nooit opslaat.
       const ids = await saveImport(txs, pending, aanvullen)
+      // AH-bonnen die op deze bankregels wachtten nu meteen koppelen; mislukt dat, dan bij het openen.
+      koppelLosseAhBonnen().catch(() => {})
 
       // Gekoppelde bulkbetalingen: klopt het bedrag precies, dan sluiten we de
       // batch hier meteen af. Wijkt het af, dan blijft hij openstaan en maak je

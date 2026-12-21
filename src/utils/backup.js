@@ -23,14 +23,14 @@ export const LAST_BACKUP_KEY = 'lastBackupAt'
 export const BACKUP_REMINDER_DAYS = 30
 
 /**
- * Instellingen waarvan de sleutel met 'ai' begint of 'apikey' bevat gaan NOOIT
- * mee in een backup. Daar komt vanaf Fase 5 de API-key van de bonnetjes-AI in
+ * Instellingen waarvan de sleutel met 'ai' begint of 'apikey' of 'token' bevat
+ * (de AI-sleutel, de AH-login) gaan NOOIT mee in een backup. Daar komt vanaf Fase 5 de API-key van de bonnetjes-AI in
  * te staan; een backup moet je veilig kunnen delen of in iCloud kunnen zetten.
  * Ook bij terugzetten worden zulke sleutels genegeerd.
  */
 export function isSecretSettingKey(key) {
   const k = String(key ?? '').toLowerCase()
-  return k.startsWith('ai') || k.includes('apikey')
+  return k.startsWith('ai') || k.includes('apikey') || k.includes('token')
 }
 
 /* ------------------------------------------------------------------ *
@@ -340,8 +340,10 @@ const transactionKey = tx => dedupKey(tx.date, tx.amount, tx.type, String(tx.not
 const historyKey = ev => `${ev.merchantKey}|${ev.timestamp}|${ev.category}`
 const ruleKey = rule => `${(rule.keywords ?? []).join(',')}|${rule.category}|${rule.subcategory ?? ''}`
 const batchKey = batch => `${batch.name ?? ''}|${batch.createdAt ?? ''}`
-// Dezelfde winkel, dezelfde dag, hetzelfde totaal = dezelfde bon.
-const receiptKey = r => `${r.merchantKey ?? ''}|${r.date ?? ''}|${r.total ?? ''}`
+// Dezelfde winkel, dezelfde dag, hetzelfde totaal = dezelfde bon. Bonnen uit de AH-app herkennen
+// we aan hun AH-nummer: twee aankopen op één dag met hetzelfde totaal zijn daar twee bonnen.
+const aankoopKey = r => `${r.merchantKey ?? ''}|${r.date ?? ''}|${r.total ?? ''}`
+const receiptKey = r => r.ahId ? `ah|${r.ahId}` : aankoopKey(r)
 // Dezelfde naam en dezelfde periode = dezelfde vakantie.
 const tripKey = t => `${t.name ?? ''}|${t.from ?? ''}|${t.to ?? ''}`
 // Een Splitser-regel binnen een vakantie: datum + omschrijving + bedrag.
@@ -443,22 +445,44 @@ export async function restoreBackup(input, { mode = 'merge' } = {}) {
     const receiptIdMap = new Map()
     const bestaandeBonnen = await db.receipts.toArray()
     const byReceiptKey = new Map(bestaandeBonnen.map(r => [receiptKey(r), r.id]))
+    // Dezelfde aankoop kan er als AH-bon én als gedeelde pdf zijn. Per aankoop: de AH-bonnen en de
+    // andere bonnen die al in de app staan en nog niet aan een binnenkomende bon zijn gepaard.
+    const perAankoop = new Map()
+    for (const r of bestaandeBonnen) {
+      const k = aankoopKey(r)
+      if (!perAankoop.has(k)) perAankoop.set(k, { ah: [], ander: [] })
+      perAankoop.get(k)[r.ahId ? 'ah' : 'ander'].push(r.id)
+    }
     const nieuweBonnen = []
+    const wachtend = new Map()           // sleutel → bonnen uit de back-up met dezelfde sleutel als een nieuwe
     for (const bon of src.receipts) {
       const key = receiptKey(bon)
       if (byReceiptKey.has(key)) {
-        if (bon.id != null) receiptIdMap.set(bon.id, byReceiptKey.get(key))
+        const bestaand = byReceiptKey.get(key)
+        if (bestaand == null) wachtend.get(key).push(bon)
+        else if (bon.id != null) receiptIdMap.set(bon.id, bestaand)
+        continue
+      }
+      // Een pdf-bon van een aankoop die er al als AH-bon staat, of andersom: dezelfde bon.
+      const zelfde = perAankoop.get(aankoopKey(bon))?.[bon.ahId ? 'ander' : 'ah']
+      if (zelfde?.length) {
+        const bestaand = zelfde.shift()
+        byReceiptKey.set(key, bestaand)
+        if (bon.id != null) receiptIdMap.set(bon.id, bestaand)
         continue
       }
       byReceiptKey.set(key, null)
+      wachtend.set(key, [])
       nieuweBonnen.push(bon)
     }
     const nieuweBonIds = []
     for (const bon of nieuweBonnen) {
       const nieuwId = await db.receipts.add({ ...withoutId(bon), transactionId: null })
-      byReceiptKey.set(receiptKey(bon), nieuwId)
+      const key = receiptKey(bon)
+      byReceiptKey.set(key, nieuwId)
       nieuweBonIds.push(nieuwId)
       if (bon.id != null) receiptIdMap.set(bon.id, nieuwId)
+      for (const dubbel of wachtend.get(key) ?? []) if (dubbel.id != null) receiptIdMap.set(dubbel.id, nieuwId)
     }
     stats.receipts = { added: nieuweBonnen.length, skipped: src.receipts.length - nieuweBonnen.length }
 

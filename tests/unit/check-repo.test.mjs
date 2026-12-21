@@ -34,13 +34,15 @@ t('tokens en sleutels worden herkend', () => {
   const lang = 'a1B2c3D4e5'.repeat(4)
   assert.equal(scanTekst('a.js', `x = "${'ghp' + '_' + lang}"`).length, 1)
   assert.equal(scanTekst('a.js', `x = "${'sk-ant' + '-' + lang}"`).length, 1)
+  // Nieuwere OpenAI-sleutels hebben streepjes en liggende streepjes in het lange deel.
+  assert.equal(scanTekst('a.js', `x = "${'sk-proj' + '-' + lang.slice(0, 30) + '-' + lang.slice(0, 30) + '_c_c'}"`).length, 1)
   assert.equal(scanTekst('a.js', `${'-----BEGIN'} RSA PRIVATE KEY-----`).length, 1)
 })
 
 t('back-ups, bankexports en sleutelbestanden mogen niet gevolgd worden', () => {
-  for (const naam of ['financetracker-backup-2026-11-30.json', 'data/Transactions2026.csv', '.env', '.env.local', 'together.key', 'sub/id_rsa'])
+  for (const naam of ['financetracker-backup-2026-11-30.json', 'data/Transactions2026.csv', '.env', '.env.local', 'together.key', 'sub/id_rsa', 'tokens.json', 'ah-tokens.json', 'worker/.ah-tokens.json', 'tokens.local.json', 'mijn-token.json', 'worker/.dev.vars'])
     assert.ok(VERBODEN_NAAM.test(naam), naam)
-  for (const naam of ['package.json', 'src/utils/backup.js', 'docs/voorbeelden/splitser-brugge.txt', 'tests/unit/key.test.mjs'])
+  for (const naam of ['package.json', 'src/utils/backup.js', 'docs/voorbeelden/splitser-brugge.txt', 'tests/unit/key.test.mjs', 'src/utils/tokenizer.js', 'tokens.md'])
     assert.ok(!VERBODEN_NAAM.test(naam), naam)
 })
 

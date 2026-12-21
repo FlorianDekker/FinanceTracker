@@ -334,6 +334,40 @@ async function nieuweBon(data, transactionId = null) {
 }
 
 /**
+ * Zet een bon in de app waarvan de inhoud al bekend is (bijvoorbeeld uit de
+ * AH-koppeling): geen afbeelding en geen uitlezing door het model. De regels
+ * gaan in dezelfde Dexie-transactie mee naar `receiptItems`.
+ *
+ * @param {object} bon  kop, `items`, `discounts` en `validation`; zie utils/ah/receipt.js
+ * @returns {Promise<number>} het id van de nieuwe bon
+ */
+export async function addReceiptFromData(bon) {
+  const nu = Date.now()
+  const rij = {
+    transactionId: null,
+    pages: [],
+    pdf: null,
+    thumb: null,
+    capturedAt: nu,
+    time: null,
+    currency: 'EUR',
+    rawText: '',
+    error: null,
+    ...bon,
+    items: Array.isArray(bon.items) ? bon.items : [],
+    discounts: Array.isArray(bon.discounts) ? bon.discounts : [],
+    extractedAt: nu,
+  }
+  rij.discountTotal = discountTotalVan(rij)
+  rij.status = statusVoor(rij)
+  return db.transaction('rw', db.receipts, db.receiptItems, async () => {
+    const id = await db.receipts.add(rij)
+    await syncReceiptItems({ ...rij, id })
+    return id
+  })
+}
+
+/**
  * Voegt foto's en/of PDF's toe. Meerdere afbeeldingen in één keer gelden als
  * meerdere stukken van dezelfde bon (zo leest het model ze ook uit); elke PDF
  * wordt een eigen bon. Met `transactionId` wordt alleen de eerst aangemaakte
@@ -858,7 +892,7 @@ async function koppelBinnen(receiptId, transactionId) {
     await db.transactions.update(bon.transactionId, { receiptId: null })
   }
 
-  await db.receipts.update(receiptId, { transactionId, status: 'linked' })
+  await db.receipts.update(receiptId, { transactionId, status: 'linked', handmatigLos: false })
   await db.transactions.update(transactionId, { receiptId })
   await db.receiptItems.where('receiptId').equals(receiptId).modify({ transactionId })
   return { bon, tx }
@@ -884,7 +918,8 @@ export async function unlinkReceipt(receiptId) {
     const bon = await db.receipts.get(receiptId)
     if (!bon) return false
     if (bon.transactionId != null) await db.transactions.update(bon.transactionId, { receiptId: null })
-    await db.receipts.update(receiptId, { transactionId: null, status: statusVoor({ ...bon, transactionId: null }) })
+    // `handmatigLos`: het automatisch koppelen van AH-bonnen (utils/ah/sync.js) laat deze bon met rust.
+    await db.receipts.update(receiptId, { transactionId: null, status: statusVoor({ ...bon, transactionId: null }), handmatigLos: true })
     await db.receiptItems.where('receiptId').equals(receiptId).modify({ transactionId: null })
     return true
   })

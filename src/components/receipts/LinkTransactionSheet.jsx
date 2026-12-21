@@ -51,7 +51,7 @@ export function LinkTransactionSheet({ receipt, onClose, onLinked }) {
 
   useEffect(() => {
     let levend = true
-    findCandidates(receipt, { days: 3 }).then(k => { if (levend) setKandidaten(k) })
+    findCandidates(receipt && { ...receipt, total: receipt.cardAmount ?? receipt.total }, { days: 3 }).then(k => { if (levend) setKandidaten(k) })
     transactionsAround(receipt?.date, 30).then(t => {
       if (levend) setRuim(t.filter(x => x.type === 'debit' && (x.receiptId == null || x.receiptId === receipt?.id)).sort((a, b) => String(b.date).localeCompare(String(a.date))))
     })
@@ -152,7 +152,7 @@ export function LinkTransactionSheet({ receipt, onClose, onLinked }) {
           <TransactionForm
             prefill={{
               date: receipt?.date ?? undefined,
-              amount: receipt?.total ?? undefined,
+              amount: receipt?.cardAmount ?? receipt?.total ?? undefined,
               type: 'debit',
               note: receipt?.merchant ?? '',
             }}

@@ -39,5 +39,10 @@ tests/e2e/profile-*/
 # Meetscript-artefacten (gerenderde bonpaginas)
 tests/receipts/.render/
 
+# Cloudflare Worker: lokale instellingen en geheimen
+.wrangler/
+.dev.vars
+*token*.json
+
 # Claude Code: tijdelijke worktrees en lokale instellingen
 .claude/
