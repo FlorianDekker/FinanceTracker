@@ -212,6 +212,17 @@ await t('met ingeleverd statiegeld koppelt de bon op het gepinde bedrag', async 
   assert.equal(b5.validation.ok, true)
 })
 
+await t('twee AH-aankopen op één dag met hetzelfde totaal worden allebei opgeslagen', async () => {
+  ah.bonnen.push(
+    bon('B6', '2026-12-17T08:00:00.000Z', [{ id: 107, name: 'KOFFIE', amount: 2.49 }]),
+    bon('B7', '2026-12-17T15:00:00.000Z', [{ id: 107, name: 'KOFFIE', amount: 2.49 }]),
+  )
+  const r = await S.syncAhBonnen({ nu: NU + 3700 })
+  assert.deepEqual(r, { nieuw: 2, gekoppeld: 0, alAanwezig: 0, meer: false })
+  const opDieDag = await db.receipts.where('date').equals('2026-12-17').toArray()
+  assert.deepEqual(opDieDag.map(b => b.ahId).sort(), ['B6', 'B7'])
+})
+
 await t('automatisch ophalen wacht zes uur na de vorige ronde en gooit nooit', async () => {
   ah.bonnen.push(bon('B4', '2026-12-20T09:00:00.000Z', [{ id: 105, name: 'THEE', amount: 1.99 }]))
   assert.equal(await S.autoSyncAh({ nu: NU + 60_000 }), null)

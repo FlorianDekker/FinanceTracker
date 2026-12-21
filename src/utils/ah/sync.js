@@ -59,11 +59,15 @@ export async function standaardVanaf(nu = Date.now()) {
   return datum
 }
 
-/** Staat deze aankoop al als bon in de app (bijvoorbeeld eerder gedeeld als pdf)? */
+/**
+ * Staat deze aankoop al als bon in de app, langs een andere weg binnengekomen (bijvoorbeeld gedeeld als pdf)?
+ * Bonnen uit de AH-app tellen niet mee: die herkennen we aan hun id, en twee aankopen op één dag met
+ * hetzelfde totaal zijn twee bonnen.
+ */
 async function bestaatAl(bon) {
   if (!bon.date || bon.total == null) return false
   const opDieDag = await db.receipts.where('date').equals(bon.date).toArray()
-  return opDieDag.some(r => r.total != null && Math.abs(Number(r.total) - bon.total) < 0.005)
+  return opDieDag.some(r => r.source !== 'ah' && r.total != null && Math.abs(Number(r.total) - bon.total) < 0.005)
 }
 
 /**
