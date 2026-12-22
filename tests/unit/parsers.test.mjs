@@ -37,6 +37,7 @@ t('ABN extractMerchant blijft hetzelfde', () => {
   assert.equal(P.extractMerchant(['/TRTP/iDEAL/IBAN/NL01TEST0123456789/NAME/Webshop Voorbeeld/REMI/Bestelling 42']), 'Webshop Voorbeeld')
   assert.equal(P.extractMerchant(['/TRTP/SEPA/NAME/NS Groep/REMI/OV-chipkaart opladen']), 'NS OV-Chipkaart')
   assert.equal(P.parseABNDate('20260901'), '2026-09-01')
+  assert.equal(P.parseABNDate('31-12-2026'), '2026-12-31')
   assert.equal(P.parseABNAmount('-1.234,56'), -1234.56)
 })
 

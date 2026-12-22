@@ -66,5 +66,19 @@ t('controles: nieuwste vooraan, maximaal MAX_CHECKS', () => {
   assert.equal(list[0].at, B.MAX_CHECKS + 2)
 })
 
+t('invoer: punt als duizendtal is geen decimaal', () => {
+  assert.equal(B.parseBalanceInput('1.250'), 1250)
+  assert.equal(B.parseBalanceInput('-12.500'), -12500)
+  assert.equal(B.parseBalanceInput('1.250,00'), 1250)
+  assert.equal(B.parseBalanceInput('12.50'), 12.5)
+  assert.equal(B.parseBalanceInput('1,234'), 1234, 'ruimer dan het transactieformulier, zoals het was')
+})
+
+t('synthetische deeldeclaratie is geen bankgeld', () => {
+  const anchor = { account: 'x', date: '2026-09-10', balance: 100, id: 1 }
+  const deel = { ...man(2, '2026-09-30', 40, 'credit'), claimStatus: 'open', synthetic: true }
+  assert.equal(B.expectedBalance(anchor, B.manualSince([deel, man(3, '2026-09-30', 10, 'credit')], anchor)), 110)
+})
+
 console.log(`\n${pass} ok, ${fail} fout`)
 process.exit(fail ? 1 : 0)

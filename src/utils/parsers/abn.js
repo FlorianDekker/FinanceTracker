@@ -6,10 +6,10 @@
 
 // Parse date from ABN AMRO format: YYYYMMDD or DD-MM-YYYY
 export function parseABNDate(dateStr) {
+  const dmj = String(dateStr).trim().match(/^(\d{2})-(\d{2})-(\d{4})$/)
+  if (dmj) return `${dmj[3]}-${dmj[2]}-${dmj[1]}`
   const s = dateStr.replace(/\D/g, '')
   if (s.length === 8) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`
-  const parts = dateStr.split('-')
-  if (parts.length === 3 && parts[0].length === 2) return `${parts[2]}-${parts[1]}-${parts[0]}`
   return dateStr
 }
 

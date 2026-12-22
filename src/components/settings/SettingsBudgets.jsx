@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Sheet } from '../ui/Sheet'
 import { useCategories, setCategoryBudget } from '../../hooks/useCategories'
+import { parseBalanceInput } from '../../utils/balance'
 import { euro } from '../../utils/formatters'
 
 /**
@@ -19,13 +20,13 @@ export function SettingsBudgets() {
 
   async function saveEdit() {
     if (!editingCat) return
-    const val = parseFloat(String(inputVal).replace(',', '.'))
-    if (!isNaN(val) && val >= 0) await setCategoryBudget(editingCat.key, val)
+    const val = parseBalanceInput(inputVal)
+    if (val != null && val >= 0) await setCategoryBudget(editingCat.key, val)
     setEditingCat(null)
   }
 
   function adjust(delta) {
-    const current = parseFloat(String(inputVal).replace(',', '.')) || 0
+    const current = parseBalanceInput(inputVal) ?? 0
     const next = Math.max(0, Math.round(current + delta))
     setInputVal(String(next))
   }

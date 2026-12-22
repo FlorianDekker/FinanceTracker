@@ -148,8 +148,17 @@ function remiOverlap(currentTokens, eventTokens) {
 /**
  * Check if events indicate a recurring transaction pattern.
  * Returns the best recurring group or null.
+ *
+ * Voldoen er meer categorieën, dan wint degene die je het laatst koos: anders
+ * blijft een oude, inmiddels verbeterde keuze eeuwig staan. Heb je een
+ * categorie daarna nog weggecorrigeerd, dan geldt hij niet meer als zeker en
+ * beslist de gewogen stemming.
  */
-function detectRecurring(events, amount, isActiveKey = ALWAYS_ACTIVE) {
+function detectRecurring(allEvents, amount, type, isActiveKey = ALWAYS_ACTIVE) {
+  // Een terugbetaling van hetzelfde bedrag is geen vaste betaling (en andersom).
+  const events = type ? allEvents.filter(ev => (ev.type || 'debit') === type) : allEvents
+  const later = (a, b) => ((a.timestamp ?? 0) - (b.timestamp ?? 0)) || ((a.id ?? 0) - (b.id ?? 0))
+  let beste = null
   // Group by category+subcategory
   const groups = new Map()
   for (const ev of events) {
@@ -179,9 +188,13 @@ function detectRecurring(events, amount, isActiveKey = ALWAYS_ACTIVE) {
     if (months.size < 2) continue
 
     const [cat, sub] = key.split('|')
-    return { cat, sub, eventCount: amountMatch.length }
+    const laatste = amountMatch.reduce((a, b) => (later(a, b) >= 0 ? a : b))
+    const weggecorrigeerd = events.some(ev =>
+      ev.wasCorrection && ev.previousCategory === cat && ev.category !== cat && later(ev, laatste) > 0)
+    if (weggecorrigeerd) continue
+    if (!beste || later(laatste, beste.laatste) > 0) beste = { cat, sub, eventCount: amountMatch.length, laatste }
   }
-  return null
+  return beste
 }
 
 /**
@@ -196,7 +209,7 @@ export async function predictCategory(merchantName, amount, type, remi, isActive
 
   if (events.length > 0) {
     // Step 1: Recurring check
-    const recurring = detectRecurring(events, amount, isActiveKey)
+    const recurring = detectRecurring(events, amount, type, isActiveKey)
     if (recurring) {
       return {
         cat: recurring.cat,

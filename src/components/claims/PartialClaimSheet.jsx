@@ -4,6 +4,7 @@ import { CategoryPicker, CategoryIcon } from '../categories/CategoryPicker'
 import { useCategories } from '../../hooks/useCategories'
 import { addTransaction } from '../../hooks/useTransactions'
 import { MONTHS_LONG } from '../../constants/categories'
+import { parseAmountInput } from '../../utils/parsers/common'
 import { partialClaimDate, partialClaimNote } from '../../utils/claims'
 
 /**
@@ -48,8 +49,8 @@ export function PartialClaimSheet({ onClose, onSaved }) {
   }
 
   async function handleSave() {
-    const amt = parseFloat(String(amount).replace(',', '.'))
-    if (!category || isNaN(amt) || amt <= 0) return
+    const amt = parseAmountInput(amount)
+    if (!category || !(amt > 0)) return
     setBusy(true)
     await addTransaction({
       date: partialClaimDate(year, month),
@@ -159,7 +160,7 @@ export function PartialClaimSheet({ onClose, onSaved }) {
         <div className="mt-5 pb-4">
           <button
             onClick={handleSave}
-            disabled={busy || !category || !amount}
+            disabled={busy || !category || !(parseAmountInput(amount) > 0)}
             className="w-full btn-accent rounded-2xl py-3.5 text-base disabled:opacity-40"
           >
             {busy ? 'Opslaan…' : 'Opslaan'}

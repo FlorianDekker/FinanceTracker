@@ -15,6 +15,9 @@
  * Bewust zonder Dexie/React, zodat het testbaar is.
  */
 
+import { isSyntheticPartialClaim } from './claims'
+import { parseAmountInput } from './parsers/common'
+
 export const BALANCE_CHECKS_SETTING = 'balanceChecks'
 export const MAX_CHECKS = 20
 
@@ -56,12 +59,13 @@ export function anchorsPerAccount(txs) {
 /**
  * Handmatige transacties (zonder banksaldo) op of na de ankerdatum. Een
  * handmatige regel op de ankerdag zelf kán vóór het anker vallen — daarom
- * tonen we ze en laten we jou oordelen.
+ * tonen we ze en laten we jou oordelen. Een synthetische deeldeclaratie telt
+ * niet: die verlaagt je uitgaven, maar er kwam geen geld binnen.
  */
 export function manualSince(txs, anchor) {
   if (!anchor) return []
   return (txs ?? [])
-    .filter(tx => !hasBalance(tx) && String(tx.date ?? '') >= anchor.date)
+    .filter(tx => !hasBalance(tx) && !isSyntheticPartialClaim(tx) && String(tx.date ?? '') >= anchor.date)
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.id ?? 0) - (b.id ?? 0)))
 }
 
@@ -83,10 +87,16 @@ export function compareBalance(expected, actual) {
   return { expected, actual: round2(actual), diff, ok: Math.abs(diff) < 0.005 }
 }
 
-/** Komma en punt allebei goed; leeg → null. */
+/**
+ * Komma en punt allebei goed; leeg → null. '1.250' is twaalfhonderdvijftig,
+ * net als in het transactieformulier (`parseAmountInput`); wat dat weigert
+ * ('1,234') leest deze ruimer.
+ */
 export function parseBalanceInput(value) {
   const s = String(value ?? '').trim().replace(/\s|€/g, '')
   if (!s) return null
+  const bedrag = parseAmountInput(s)
+  if (bedrag != null) return bedrag
   // "1.234,56" → 1234.56; "1234.56" → 1234.56; "1234,56" → 1234.56
   const norm = /,\d{1,2}$/.test(s) ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '')
   const n = Number(norm)

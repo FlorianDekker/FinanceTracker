@@ -12,6 +12,7 @@ import {
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
 import { countsInTotals } from '../../utils/claims'
+import { subcategoriePerMaand } from '../../utils/chartMath'
 import { euro, euroCompact } from '../../utils/formatters'
 import { MONTHS } from '../../constants/categories'
 import { useCategories } from '../../hooks/useCategories'
@@ -41,7 +42,7 @@ function getSubColors(count) {
 
 export function SubTrendsChart() {
   // Jaaroverzicht: gearchiveerde categorieen moeten kiesbaar en zichtbaar blijven.
-  const { allCategories, catMap } = useCategories()
+  const { allCategories, catMap, getByRole } = useCategories()
   const [selectedCat, setSelectedCat] = useState('')
 
   const catsWithSubs = allCategories.filter(c => c.type === 'expense' && c.subs?.length > 0)
@@ -63,22 +64,12 @@ export function SubTrendsChart() {
   const subs = cat.subs
   const visibleMonths = MONTHS.slice(0, currentMonth + 1)
 
-  // Build monthly totals per subcategory
-  const subMonthly = {}
-  for (const s of subs) subMonthly[s.key] = Array(currentMonth + 1).fill(0)
-  subMonthly['_none'] = Array(currentMonth + 1).fill(0)
-
-  for (const tx of txs) {
-    if (tx.type !== 'debit' || tx.category !== activeCat) continue
-    const m = parseInt(tx.date.slice(5, 7), 10) - 1
-    if (m > currentMonth) continue
-    const subKey = tx.subcategory || '_none'
-    if (subMonthly[subKey]) subMonthly[subKey][m] += tx.amount
-  }
+  // Netto per maand per subcategorie: een retour gaat eraf.
+  const subMonthly = subcategoriePerMaand(txs, cat, currentMonth + 1, catMap, getByRole('transfer')?.key ?? null)
 
   // Filter to subs that have data
-  const activeSubs = subs.filter(s => subMonthly[s.key].some(v => v > 0))
-  const noneHasData = subMonthly['_none'].some(v => v > 0)
+  const activeSubs = subs.filter(s => subMonthly[s.key].some(v => v !== 0))
+  const noneHasData = subMonthly._none.some(v => v !== 0)
   if (noneHasData) activeSubs.push({ key: '_none', label: 'Overig' })
 
   const subColors = getSubColors(activeSubs.length)

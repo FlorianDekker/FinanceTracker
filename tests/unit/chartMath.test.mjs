@@ -110,5 +110,35 @@ t('subcategoriekleuren: altijd geldig #rrggbb, ook bij tien segmenten', () => {
   assert.match(M.subKleuren('ongeldig', 2)[1], /^#[0-9a-f]{6}$/)
 })
 
+t('per dag: retour en deeldeclaratie gaan eraf, overboeking en lopende declaratie tellen niet', () => {
+  const cm = { ...catMap, voorschot: { type: 'transfer' } }
+  const txs = [
+    tx('2026-11-01', 100),
+    tx('2026-11-01', 30, { type: 'credit' }),
+    tx('2026-11-02', 40, { type: 'credit', claimStatus: 'open', synthetic: true }),
+    tx('2026-11-03', 25, { claimStatus: 'open' }),
+    tx('2026-11-03', 500, { category: 'sparen' }),
+    tx('2026-11-03', 2000, { category: 'salaris', type: 'credit' }),
+    tx('2026-11-03', 9, { category: 'bestaat_niet' }),
+    tx('2026-11-04', 60, { category: 'voorschot' }),
+    tx('2026-11-04', 10, { category: 'voorschot', type: 'credit' }),
+  ]
+  assert.deepEqual(M.uitgavenPerDag(txs, 5, cm, null), [70, -40, 0, 0, 0])
+  assert.deepEqual(M.uitgavenPerDag(txs, 5, cm, null, { metVoorschot: true }), [70, -40, 0, 50, 0])
+  assert.equal(M.dagBijdrage(txs[3], cm, null), null)
+})
+
+t('per subcategorie: retour gaat van de juiste subcategorie en maand af', () => {
+  const cat = { key: 'boodschappen', subs: [{ key: 'ah' }, { key: 'lidl' }] }
+  const r = M.subcategoriePerMaand([
+    tx('2026-01-05', 50, { subcategory: 'ah' }),
+    tx('2026-01-09', 20, { subcategory: 'ah', type: 'credit' }),
+    tx('2026-02-01', 8),
+    tx('2026-03-01', 99),                         // na de laatste maand
+    tx('2026-01-01', 77, { category: 'kleding' }),
+  ], cat, 2, catMap, null)
+  assert.deepEqual(r, { _none: [0, 8], ah: [30, 0], lidl: [0, 0] })
+})
+
 console.log(`\n${pass} ok, ${fail} fout`)
 process.exit(fail ? 1 : 0)
