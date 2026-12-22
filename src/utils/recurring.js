@@ -220,14 +220,17 @@ export function detecteerVasteLasten(txs, {
 /**
  * Totalen voor een maand: wat staat er nog open (verwacht, niet betaald) en
  * wat kosten de vaste lasten structureel per maand (maandequivalent).
+ *
+ * @param afgesloten de maand is voorbij: er komt niets meer, dus `openTotaal`
+ *                   is 0. `open` blijft de lijst van wat niet langskwam.
  */
-export function vasteLastenTotalen(posten) {
+export function vasteLastenTotalen(posten, { afgesloten = false } = {}) {
   const open = (posten ?? []).filter(p => p.verwacht && !p.paid)
   const betaald = (posten ?? []).filter(p => p.paid)
   return {
     open,
     betaald,
-    openTotaal: open.reduce((s, p) => s + p.amount, 0),
+    openTotaal: afgesloten ? 0 : open.reduce((s, p) => s + p.amount, 0),
     maandTotaal: (posten ?? []).reduce((s, p) => s + p.perMaand, 0),
     jaarTotaal: (posten ?? []).reduce((s, p) => s + p.perJaar, 0),
   }

@@ -188,5 +188,13 @@ t('batchExpectedTotal telt alleen de declaraties in de batch', () => {
   assert.equal(C.batchExpectedTotal(null), 0)
 })
 
+t('de richting ligt vast zodra een transactie bij een declaratie hoort', () => {
+  assert.equal(C.isRichtingVast({ type: 'debit' }), false)
+  assert.equal(C.isRichtingVast({ type: 'debit', claimStatus: 'open' }), false)
+  assert.equal(C.isRichtingVast({ type: 'debit', claimStatus: 'submitted' }), true)
+  assert.equal(C.isRichtingVast({ type: 'credit', claimStatus: 'payout' }), true)
+  assert.equal(C.isRichtingVast({ type: 'debit', claimStatus: 'payout' }), false, 'een al verkeerd gezette uitbetaling is te herstellen')
+})
+
 console.log(`\n${pass} geslaagd, ${fail} gefaald (claims.js)`)
 process.exit(fail ? 1 : 0)

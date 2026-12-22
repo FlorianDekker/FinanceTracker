@@ -9,7 +9,7 @@
  *
  * Bewust zonder Dexie/React, zodat het testbaar is.
  */
-import { batchExpectedTotal, claimStatusOf, isSyntheticPartialClaim } from './claims'
+import { batchExpectedTotal, claimStatusOf, isPayout, isSyntheticPartialClaim } from './claims'
 import { normalizeAccount } from './ownTransfers'
 
 const cent = n => Math.round((Number(n) || 0) * 100)
@@ -71,6 +71,15 @@ export function healthCheck({ transactions = [], categories = [], receipts = [],
   const batchWees = txs.filter(tx => tx.claimBatchId != null && !batchById.has(tx.claimBatchId))
   meld('batch-wees', 'let-op', 'Declaratie of uitbetaling in een batch die niet meer bestaat',
     'Een uitbetaling zonder batch telt niet als inkomen. Open de transactie en koppel hem los.', batchWees.map(tx => tx.id))
+  const uitbetaald = new Set(txs.filter(isPayout).map(tx => tx.claimBatchId))
+  const zonderBetaling = (claimBatches ?? []).filter(b => b.status === 'closed' && !uitbetaald.has(b.id))
+  const zonderBetalingIds = new Set(zonderBetaling.map(b => b.id))
+  meld('batch-betaling', 'let-op', 'Afgehandelde declaratie zonder uitbetaling',
+    'De bijschrijving van werk is verdwenen. Heropen de batch bij Declaraties en koppel de juiste uitbetaling.',
+    txs.filter(tx => zonderBetalingIds.has(tx.claimBatchId)).map(tx => tx.id), zonderBetaling.length)
+  meld('uitbetaling-af', 'fout', 'Declaratie-uitbetaling die als afschrijving staat',
+    'Die telt nergens mee. Open de transactie en zet hem op Bij.',
+    txs.filter(tx => isPayout(tx) && tx.type !== 'credit').map(tx => tx.id))
   const scheveBatches = []
   for (const batch of claimBatches ?? []) {
     if (batch.status !== 'submitted') continue

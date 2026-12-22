@@ -134,6 +134,19 @@ export function isPayout(tx) {
   return claimStatusOf(tx) === 'payout'
 }
 
+/**
+ * Ligt de richting (Af/Bij) vast? Zodra een transactie bij een declaratie hoort
+ * draait omzetten de betekenis om: een uitbetaling op Af telt nergens meer mee,
+ * een ingediende uitgave op Bij wordt stil een deeldeclaratie. Een nog open
+ * declaratie mag wel (de markering vervalt dan), en een uitbetaling die al
+ * verkeerd staat moet je kunnen herstellen.
+ */
+export function isRichtingVast(tx) {
+  const status = claimStatusOf(tx)
+  if (status === null || status === 'open') return false
+  return !(status === 'payout' && tx.type !== 'credit')
+}
+
 /** Telt deze afschrijving mee als uitgave? (afgekeurde declaraties: ja) */
 export function isCountedExpense(tx) {
   return tx?.type === 'debit' && !isOpenClaim(tx)

@@ -47,7 +47,7 @@ export function DashboardPage() {
   const isOver = heeftBudget && totalRemaining < 0
 
   // Verwachte vaste lasten: dezelfde detectie als de grafiek "Vaste lasten".
-  const { open: unpaidRecurring, betaald: paidRecurring, openTotaal: unpaidFixed } =
+  const { open: unpaidRecurring, betaald: paidRecurring, openTotaal: unpaidFixed, afgesloten } =
     useRecurring(`${year}-${String(month).padStart(2, '0')}`)
 
   const totalExpected = totalSpent + unpaidFixed
@@ -249,7 +249,7 @@ export function DashboardPage() {
       )}
 
       {showExpected && (
-        <ExpectedSheet unpaid={unpaidRecurring} paid={paidRecurring} total={unpaidFixed} onClose={() => setShowExpected(false)} />
+        <ExpectedSheet unpaid={unpaidRecurring} paid={paidRecurring} total={unpaidFixed} afgesloten={afgesloten} onClose={() => setShowExpected(false)} />
       )}
 
       <ReceiptCapture
@@ -333,7 +333,7 @@ function CategorySheet({ cat, year, month, onClose }) {
   )
 }
 
-function ExpectedSheet({ unpaid, paid, total, onClose }) {
+function ExpectedSheet({ unpaid, paid, total, afgesloten, onClose }) {
   return (
     <Sheet open onClose={onClose} maxHeight="70vh">
       <div className="px-5 pt-2 pb-4">
@@ -345,15 +345,15 @@ function ExpectedSheet({ unpaid, paid, total, onClose }) {
             {euro(total)}
           </div>
           <div className="text-xs mt-1" style={{ color: 'var(--color-muted)' }}>
-            nog te verwachten deze maand
+            {afgesloten ? 'deze maand is voorbij, er komt niets meer bij' : 'nog te verwachten deze maand'}
           </div>
         </div>
 
         {/* Unpaid recurring */}
         {unpaid.length > 0 && (
           <>
-            <div className="text-[10px] font-semibold uppercase tracking-wider mb-2 px-1" style={{ color: 'var(--color-red)' }}>
-              Nog niet betaald ({unpaid.length})
+            <div className="text-[10px] font-semibold uppercase tracking-wider mb-2 px-1" style={{ color: afgesloten ? 'var(--color-muted)' : 'var(--color-red)' }}>
+              {afgesloten ? 'Niet teruggevonden in deze maand' : 'Nog niet betaald'} ({unpaid.length})
             </div>
             <div className="card overflow-hidden mb-4">
               {unpaid.map((r, i) => (
@@ -367,7 +367,7 @@ function ExpectedSheet({ unpaid, paid, total, onClose }) {
                     <div className="text-sm font-semibold truncate" style={{ color: 'var(--color-text)' }}>{r.label}</div>
                     <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>{r.interval > 1 ? `per ${r.intervalLabel}` : r.note && r.note !== r.label ? r.note : `${r.monthCount} maanden`}</div>
                   </div>
-                  <div className="text-sm font-bold tabular-nums" style={{ color: 'var(--color-red)' }}>
+                  <div className="text-sm font-bold tabular-nums" style={{ color: afgesloten ? 'var(--color-muted)' : 'var(--color-red)' }}>
                     {euro(r.amount)}
                   </div>
                 </div>

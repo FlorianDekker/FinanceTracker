@@ -21,6 +21,7 @@ import {
   bulkMarkClaim,
   bulkSetCategory,
   bulkSetTrip,
+  reopenedBatchLabel,
   restoreTransactions,
 } from '../hooks/useTransactions'
 
@@ -202,7 +203,7 @@ export function TransactionsPage() {
     if (!window.confirm(`${ids.length} ${woord} verwijderen?`)) return
     const verwijderd = await bulkDeleteTransactions(ids)
     exitSelectMode()
-    showToast(`${verwijderd.length} ${verwijderd.length === 1 ? 'transactie' : 'transacties'} verwijderd`, {
+    showToast(`${verwijderd.length} ${verwijderd.length === 1 ? 'transactie' : 'transacties'} verwijderd${reopenedBatchLabel(verwijderd)}`, {
       actionLabel: 'Herstel',
       onAction: () => restoreTransactions(verwijderd),
     })

@@ -18,8 +18,10 @@ import { detecteerVasteLasten, leesVenster, vasteLastenTotalen } from '../utils/
  *
  * @param maand 'YYYY-MM' waarvoor betaald/verwacht/gemist bepaald wordt
  *              (standaard de huidige maand)
- * @returns { loading, posten, open, betaald, openTotaal, maandTotaal, jaarTotaal }
- *   openTotaal  wat er deze maand nog verwacht wordt (bedrag per betaling)
+ * @returns { loading, afgesloten, posten, open, betaald, openTotaal, maandTotaal, jaarTotaal }
+ *   afgesloten  de maand is voorbij
+ *   openTotaal  wat er deze maand nog verwacht wordt (bedrag per betaling);
+ *               0 als de maand voorbij is
  *   maandTotaal wat de vaste lasten structureel per maand kosten
  */
 export function useRecurring(maand = null) {
@@ -42,6 +44,7 @@ export function useRecurring(maand = null) {
       today: today.iso,
       catMap,
     })
-    return { loading, posten, ...vasteLastenTotalen(posten) }
+    const afgesloten = doelMaand < today.iso.slice(0, 7)
+    return { loading, afgesloten, posten, ...vasteLastenTotalen(posten, { afgesloten }) }
   }, [txs, fixedKeys, transferKey, doelMaand, today.iso, catMap])
 }

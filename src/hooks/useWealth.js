@@ -3,7 +3,7 @@ import { db } from '../db/db'
 import { today } from '../utils/formatters'
 import { parseBalanceInput } from '../utils/balance'
 import {
-  activeAccounts, importAccountBalances, importAccountKey, isBankImportSource,
+  activeAccounts, importAccountBalances, importAccountKey, isBankImportSource, isOuderSaldo,
   kindForAccount, labelForAccount, sortAccounts,
 } from '../utils/wealth/accounts'
 import { combinedWealthHistory } from '../utils/wealth/history'
@@ -147,10 +147,30 @@ export async function updateAccount(key, changes) {
   return db.accounts.update(key, changes)
 }
 
-/** Saldo bijwerken: de rekening én de momentopname van die dag. */
+/**
+ * Saldo bijwerken: de rekening én de momentopname van die dag. Een saldo van
+ * vóór de laatste stand vult alleen het verloop aan (zie `isOuderSaldo`).
+ *
+ * Bij een nieuwere stand met een datum vóór vandaag staan er na die datum
+ * mogelijk al automatische metingen (`snapshotToday`) met het oude saldo; die
+ * krijgen het nieuwe. Metingen met een ander bedrag blijven staan.
+ */
 export async function setAccountBalance(key, balance, date = today()) {
-  await db.accounts.update(key, { balance: bedrag(balance), balanceAt: date })
-  await upsertSnapshot(key, date, balance)
+  return db.transaction('rw', db.accounts, db.accountSnapshots, async () => {
+    const account = await db.accounts.get(key)
+    if (!account) return
+    const nieuw = bedrag(balance)
+    if (!isOuderSaldo(account, date, today())) {
+      const oud = account.balance == null ? null : round2(account.balance)
+      await db.accounts.update(key, { balance: nieuw, balanceAt: date })
+      if (oud != null && oud !== nieuw) {
+        await db.accountSnapshots.where('accountKey').equals(key)
+          .filter(s => s.date > date && round2(s.balance) === oud)
+          .modify({ balance: nieuw })
+      }
+    }
+    await upsertSnapshot(key, date, nieuw)
+  })
 }
 
 export async function archiveAccount(key, archived = true) {

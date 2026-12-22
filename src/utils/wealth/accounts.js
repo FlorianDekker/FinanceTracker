@@ -38,6 +38,16 @@ export function isBankImportSource(source) {
   return source === 'bank-import' || source === 'abn-import'
 }
 
+/**
+ * Is een saldo per `datum` ouder dan de laatst ingevoerde stand? Dan hoort het
+ * alleen in het verloop en blijft het huidige saldo staan. Een saldo van
+ * vandaag (of later) is altijd actueel, ook als de laatste stand per ongeluk
+ * een datum in de toekomst kreeg.
+ */
+export function isOuderSaldo(account, datum, vandaag) {
+  return !!account?.balanceAt && datum < account.balanceAt && datum < vandaag
+}
+
 /** Vaste sleutel per rekening, zodat een backup-herstel niets hoeft te hernummeren. */
 export function importAccountKey(account) {
   return `bank-${String(account ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')}`

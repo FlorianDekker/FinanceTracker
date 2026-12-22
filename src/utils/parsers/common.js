@@ -200,11 +200,17 @@ export function makeTransaction({ date, amount, type, merchant, remi = '', raw =
 }
 
 // 'Af'/'Bij', 'D'/'C', 'Debet'/'Credit' -> 'debit' | 'credit'
+// Met `debitValue` (eigen kolomindeling) is alles wat daar niet op lijkt een
+// bijschrijving. Is die waarde zelf een gewoon woord voor "af", dan gelden de
+// andere gewone woorden ook: de standaard 'Af' leest dus ook 'Debet'.
 export function debitCreditFrom(value, debitValue = '') {
   const s = String(value ?? '').trim().toLowerCase()
-  if (debitValue) return s === String(debitValue).trim().toLowerCase() ? 'debit' : 'credit'
+  if (debitValue) {
+    const af = String(debitValue).trim().toLowerCase()
+    return s === af || (debitCreditFrom(af) === 'debit' && debitCreditFrom(s) === 'debit') ? 'debit' : 'credit'
+  }
   if (!s) return ''
-  if (/^(af|a|d|debet|debit|uit|-)$/.test(s)) return 'debit'
-  if (/^(bij|b|c|credit|in|\+)$/.test(s)) return 'credit'
+  if (/^(af|a|d|debet|debit|dbit|afschrijving|uit|-)$/.test(s)) return 'debit'
+  if (/^(bij|b|c|credit|crdt|bijschrijving|in|\+)$/.test(s)) return 'credit'
   return ''
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { addTransaction, updateTransaction, deleteTransaction, restoreTransaction, bulkSetTrip } from '../../hooks/useTransactions'
+import { addTransaction, updateTransaction, deleteTransaction, reopenedBatchLabel, restoreTransaction, bulkSetTrip } from '../../hooks/useTransactions'
 import { useCategories } from '../../hooks/useCategories'
 import { useToast } from '../../hooks/useToast'
 import { today } from '../../utils/formatters'
@@ -7,7 +7,7 @@ import { parseAmountInput } from '../../utils/parsers/common'
 import { Sheet } from '../ui/Sheet'
 import { recordEvent } from '../../utils/merchantLearning'
 import { CategoryPicker, CategoryIcon } from '../categories/CategoryPicker'
-import { CLAIM_STATUS_LABELS, claimStatusOf, isPartialClaim } from '../../utils/claims'
+import { CLAIM_STATUS_LABELS, claimStatusOf, isPartialClaim, isRichtingVast } from '../../utils/claims'
 import { detachPayout, refreshBatchTotals, useSubmittedBatches } from '../../hooks/useClaims'
 import { LinkPayoutSheet } from '../claims/LinkPayoutSheet'
 import { ReceiptRow } from '../receipts/ReceiptRow'
@@ -48,6 +48,7 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
   // Een deeldeclaratie (credit + declaratiestatus) is zelf al een declaratie —
   // die zet je hier nooit aan/uit, dat loopt altijd via Declaraties.
   const partial = isPartialClaim({ type, claimStatus })
+  const richtingVast = isRichtingVast({ type, claimStatus })
   const selectedCat = catMap[category]
   const selectedSub = selectedCat?.subs?.find(s => s.key === subcategory)
 
@@ -95,7 +96,7 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
     const verwijderd = await deleteTransaction(existing.id)
     onClose()
     if (!verwijderd) return
-    showToast('Transactie verwijderd', {
+    showToast(`Transactie verwijderd${reopenedBatchLabel([verwijderd])}`, {
       actionLabel: 'Herstel',
       onAction: () => restoreTransaction(verwijderd),
     })
@@ -142,15 +143,17 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
               <span className="text-xs text-muted block">Richting</span>
               <div className="flex rounded-lg overflow-hidden mt-1" style={{ height: 40 }}>
                 <button
+                  disabled={richtingVast}
                   onClick={() => { setType('debit'); if (claimStatus === 'open') setClaimStatus(null) }}
-                  className={`px-4 text-sm font-medium ${type === 'debit' ? 'bg-red text-white' : ''}`}
+                  className={`px-4 text-sm font-medium ${type === 'debit' ? 'bg-red text-white' : 'disabled:opacity-40'}`}
                   style={type !== 'debit' ? { background: 'var(--color-surface-2)', color: 'var(--color-muted)' } : undefined}
                 >
                   Af
                 </button>
                 <button
+                  disabled={richtingVast}
                   onClick={() => { setType('credit'); if (claimStatus === 'open') setClaimStatus(null) }}
-                  className={`px-4 text-sm font-medium ${type === 'credit' ? 'bg-green text-white' : ''}`}
+                  className={`px-4 text-sm font-medium ${type === 'credit' ? 'bg-green text-white' : 'disabled:opacity-40'}`}
                   style={type !== 'credit' ? { background: 'var(--color-surface-2)', color: 'var(--color-muted)' } : undefined}
                 >
                   Bij
@@ -159,6 +162,11 @@ export function TransactionForm({ onClose, existing, prefill, onSaved, pickerSta
             </div>
           </div>
           {amountError && <p role="alert" className="text-xs text-red -mt-1">{amountError}</p>}
+          {richtingVast && (
+            <p className="text-[11px] text-muted -mt-1">
+              Af/Bij ligt vast zolang dit bij een declaratie hoort. {claimStatus === 'payout' ? 'Koppel eerst de uitbetaling los.' : 'Wijzigen kan via Declaraties.'}
+            </p>
+          )}
 
           {/* Category */}
           <div className="block">

@@ -57,6 +57,33 @@ export function subcategoriePerMaand(txs, cat, maanden, catMap, transferKey) {
 }
 
 /**
+ * Verdeling van één categorie over haar subcategorieën, netto: een retour of
+ * deeldeclaratie gaat van de subcategorie af, zoals op het dashboard. Een
+ * onbekende (verwijderde) subcategorie valt onder Overig, zodat `total` altijd
+ * gelijk is aan het categoriebedrag op het dashboard.
+ * @returns { total, subs, tegoeden } `subs` zijn de segmenten (> 0, hoogste
+ *   eerst, Overig achteraan); `tegoeden` kwamen per saldo onder nul uit en
+ *   passen dus niet in een taartdiagram
+ */
+export function subcategorieVerdeling(txs, cat, catMap, transferKey) {
+  const bekend = new Set((cat?.subs ?? []).map(s => s.key))
+  const som = sumSpending(
+    (txs ?? []).filter(tx => tx.category === cat?.key), catMap, transferKey,
+    tx => (bekend.has(tx.subcategory) ? tx.subcategory : '_none'),
+  )
+  const bedrag = key => Math.round((som.get(key) ?? 0) * 100) / 100
+  const rijen = (cat?.subs ?? [])
+    .map(s => ({ key: s.key, label: s.label, amount: bedrag(s.key) }))
+    .sort((a, b) => b.amount - a.amount)
+  rijen.push({ key: '_none', label: 'Overig', amount: bedrag('_none') })
+  return {
+    total: Math.round(rijen.reduce((s, r) => s + r.amount, 0) * 100) / 100,
+    subs: rijen.filter(r => r.amount > 0),
+    tegoeden: rijen.filter(r => r.amount < 0),
+  }
+}
+
+/**
  * @param daily     bedragen per dag (index 0 = dag 1)
  * @param todayDay  aantal verstreken dagen
  * @returns { total, average, piekDag, piekBedrag }
