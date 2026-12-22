@@ -288,9 +288,16 @@ export async function detachPayout(transactionId) {
   const tx = await db.transactions.get(transactionId)
   if (!tx || !isPayout(tx)) return
   const batch = tx.claimBatchId == null ? null : await db.claimBatches.get(tx.claimBatchId)
-  if (batch?.status === 'closed' && (batch.paidTransactionId == null || batch.paidTransactionId === tx.id)) {
-    await reopenClaimBatch(batch.id)
-    return
+  if (batch?.status === 'closed') {
+    // Wijst de batch naar iets dat zijn uitbetaling niet (meer) is, zoals na een
+    // oudere samengevoegde backup, dan is deze bijschrijving de uitbetaling.
+    const andere = batch.paidTransactionId == null || batch.paidTransactionId === tx.id
+      ? null
+      : await db.transactions.get(batch.paidTransactionId)
+    if (!andere || !isPayout(andere) || andere.claimBatchId !== batch.id) {
+      await reopenClaimBatch(batch.id)
+      return
+    }
   }
   await db.transactions.update(transactionId, { claimStatus: null, claimBatchId: null })
 }
@@ -413,7 +420,10 @@ export async function closeBatchWithPayout({ batchId, transactionId, rejections 
     const items = await batchItemsQuery(batchId)
     const rejectedIds = new Set(rejections.map(r => r.tx.id))
     const deferredIds = new Set(deferred.map(t => t.id))
-    const paidIds = items.filter(t => !rejectedIds.has(t.id) && !deferredIds.has(t.id)).map(t => t.id)
+    // Wat al eerder is afgekeurd blijft afgekeurd: werk betaalt dat niet.
+    const paidIds = items
+      .filter(t => !rejectedIds.has(t.id) && !deferredIds.has(t.id) && claimStatusOf(t) !== 'rejected')
+      .map(t => t.id)
 
     await applyRejections(rejections)
     if (deferredIds.size) {

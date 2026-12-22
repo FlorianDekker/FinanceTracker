@@ -14,7 +14,7 @@ import { euro, euroCompact, fmtDate } from '../../utils/formatters'
 import { chartColors, tooltipTheme, tickTheme, gridTheme } from '../../utils/theme'
 import { useCategories } from '../../hooks/useCategories'
 import { db } from '../../db/db'
-import { isCountedExpense } from '../../utils/claims'
+import { dagBijdrage } from '../../utils/chartMath'
 import { StatCard } from '../ui/StatCard'
 
 ChartJS.register(BarElement, LinearScale, CategoryScale, Tooltip)
@@ -187,6 +187,7 @@ export function DailyChart({ year, month }) {
           day={selectedDay}
           year={year}
           month={month}
+          metVoorschot={includeVoorschot}
           onClose={() => setSelectedDay(null)}
         />
       )}
@@ -194,19 +195,20 @@ export function DailyChart({ year, month }) {
   )
 }
 
-function DayTransactionSheet({ day, year, month, onClose }) {
-  const { catMap } = useCategories()
+function DayTransactionSheet({ day, year, month, metVoorschot, onClose }) {
+  const { catMap, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
   const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 
   const txs = useLiveQuery(
     () => db.transactions
       .where('date').equals(dateStr)
-      .filter(t => isCountedExpense(t) && catMap[t.category]?.type === 'expense')
+      .filter(t => dagBijdrage(t, catMap, transferKey, { metVoorschot }) != null)
       .sortBy('amount'),
-    [dateStr, catMap]
+    [dateStr, catMap, transferKey, metVoorschot]
   )
   const sorted = txs ? [...txs].reverse() : null
-  const dayTotal = sorted?.reduce((s, t) => s + t.amount, 0) ?? 0
+  const dayTotal = sorted?.reduce((s, t) => s + dagBijdrage(t, catMap, transferKey, { metVoorschot }), 0) ?? 0
 
   return (
     <TransactionListSheet
@@ -217,8 +219,6 @@ function DayTransactionSheet({ day, year, month, onClose }) {
       transactions={sorted}
       emptyText="Geen uitgaven op deze dag"
       renderMeta={(tx, cat) => cat?.label}
-      signOf={() => '-'}
-      toneOf={() => 'text-red'}
     />
   )
 }

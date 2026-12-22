@@ -4,6 +4,7 @@ import { db } from '../db/db'
 import { countsInTotals } from '../utils/claims'
 import { useCategories } from './useCategories'
 import { useToday } from './useToday'
+import { uitgavenPerDag } from '../utils/chartMath'
 
 const EXCL_SUBCATEGORY = 'belasting'
 
@@ -28,6 +29,7 @@ export async function setPaceExcluded(keys) {
 export function usePaceData(year, month) {
   const { categories, catMap, getByRole } = useCategories()
   const uncategorizedKey = getByRole('uncategorized')?.key ?? 'overige_kosten'
+  const transferKey = getByRole('transfer')?.key ?? null
   const defaultExcluded = useDefaultPaceExcluded()
   const today = useToday()
 
@@ -58,26 +60,17 @@ export function usePaceData(year, month) {
     .filter(c => c.type === 'expense' && !excluded.has(c.key))
     .reduce((sum, c) => sum + (c.budget ?? 0), 0)
 
-  // Daily spend array (variable categories only)
-  const spendingByDay = Array(daysInMonth + 1).fill(0)
-
-  for (const tx of txs) {
-    if (tx.type !== 'debit') continue
-    if (catMap[tx.category]?.type !== 'expense') continue
-    if (excluded.has(tx.category)) continue
-    const cat = tx.category ?? ''
-    const sub = (tx.subcategory ?? '').toLowerCase()
-    if (cat === uncategorizedKey && sub.includes(EXCL_SUBCATEGORY)) continue
-
-    const day = parseInt(tx.date.slice(8, 10), 10)
-    if (day >= 1 && day <= daysInMonth) spendingByDay[day] += tx.amount
-  }
+  // Netto per dag, alleen variabele categorieën; een retour of deeldeclaratie
+  // gaat eraf, net als op het dashboard.
+  const variabel = txs.filter(tx => !excluded.has(tx.category) &&
+    !(tx.category === uncategorizedKey && (tx.subcategory ?? '').toLowerCase().includes(EXCL_SUBCATEGORY)))
+  const spendingByDay = uitgavenPerDag(variabel, daysInMonth, catMap, transferKey)
 
   // Build cumulative lines
   const actualCum = []
   let run = 0
-  for (let d = 1; d <= daysInMonth; d++) {
-    run += spendingByDay[d]
+  for (const bedrag of spendingByDay) {
+    run += bedrag
     actualCum.push(run)
   }
 

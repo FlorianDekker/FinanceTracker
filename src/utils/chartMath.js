@@ -3,6 +3,7 @@
  * Wat een uitgave is komt steeds uit utils/spending.js.
  */
 import { isSpending, spendingAmount, sumSpending, txKind, completeMonths, monthRange } from './spending'
+import { countsInTotals, VOORSCHOT_KEY } from './claims'
 import { lokaleDatum } from './today'
 
 const pad = n => String(n).padStart(2, '0')
@@ -10,6 +11,50 @@ const pad = n => String(n).padStart(2, '0')
 /* ------------------------------------------------------------------ *
  * Dagelijks                                                            *
  * ------------------------------------------------------------------ */
+
+/**
+ * Bijdrage van één transactie aan Budgettempo en Dagelijks: afschrijving
+ * positief, retour of deeldeclaratie negatief (zoals `spendingAmount`). Alleen
+ * bekende uitgavencategorieën; Voorschot alleen als je dat aanzet. `null` =
+ * hoort niet in de grafiek (een bedrag van 0 hoort er wel in).
+ */
+export function dagBijdrage(tx, catMap, transferKey, { metVoorschot = false } = {}) {
+  if (tx?.category === VOORSCHOT_KEY) {
+    if (!metVoorschot || !countsInTotals(tx)) return null
+    const bedrag = Number(tx.amount) || 0
+    return tx.type === 'credit' ? -bedrag : bedrag
+  }
+  if (catMap?.[tx?.category]?.type !== 'expense' || !isSpending(tx, catMap, transferKey)) return null
+  return spendingAmount(tx, catMap, transferKey)
+}
+
+/** Netto uitgaven per dag van de maand (index 0 = dag 1). */
+export function uitgavenPerDag(txs, daysInMonth, catMap, transferKey, opties) {
+  const daily = Array(daysInMonth).fill(0)
+  for (const tx of txs ?? []) {
+    const bijdrage = dagBijdrage(tx, catMap, transferKey, opties)
+    if (bijdrage == null) continue
+    const day = parseInt(String(tx.date).slice(8, 10), 10)
+    if (day >= 1 && day <= daysInMonth) daily[day - 1] += bijdrage
+  }
+  return daily
+}
+
+/**
+ * Netto uitgaven per subcategorie per maand binnen één categorie.
+ * @returns { [subKey | '_none']: number[maanden] }
+ */
+export function subcategoriePerMaand(txs, cat, maanden, catMap, transferKey) {
+  const uit = { _none: Array(maanden).fill(0) }
+  for (const s of cat?.subs ?? []) uit[s.key] = Array(maanden).fill(0)
+  for (const tx of txs ?? []) {
+    if (tx.category !== cat?.key || !isSpending(tx, catMap, transferKey)) continue
+    const m = parseInt(tx.date.slice(5, 7), 10) - 1
+    const rij = uit[tx.subcategory || '_none']
+    if (rij && m >= 0 && m < maanden) rij[m] += spendingAmount(tx, catMap, transferKey)
+  }
+  return uit
+}
 
 /**
  * @param daily     bedragen per dag (index 0 = dag 1)

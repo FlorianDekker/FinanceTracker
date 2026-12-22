@@ -272,7 +272,7 @@ export function LinkPayoutSheet({ batch: startBatch = null, transaction: startTx
         }
       >
         <div className="divide-y divide-border">
-          {(items ?? []).map(item => {
+          {(items ?? []).filter(item => claimStatusOf(item) !== 'rejected').map(item => {
             const checked = rejectedIds.has(item.id)
             return (
               <button

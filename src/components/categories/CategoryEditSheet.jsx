@@ -8,6 +8,7 @@ import { EmojiPickerLite } from '../ui/EmojiPickerLite'
 import { ColorPalette } from '../ui/ColorPalette'
 import { CategoryPicker, CategoryIcon } from './CategoryPicker'
 import { DEFAULT_CATEGORY_COLOR, DEFAULT_CATEGORY_ICON } from '../../constants/categories'
+import { parseBalanceInput } from '../../utils/balance'
 import { saveCategoryWithSubs } from './saveCategory'
 
 const TYPES = [
@@ -30,8 +31,7 @@ const ROLE_HELP = {
 }
 
 function parseAmount(value) {
-  const n = parseFloat(String(value).replace(',', '.'))
-  return isNaN(n) || n < 0 ? 0 : n
+  return Math.max(0, parseBalanceInput(value) ?? 0)
 }
 
 /**

@@ -519,6 +519,15 @@ export async function restoreBackup(input, { mode = 'merge' } = {}) {
     const txMerge = await mergeRows(db.transactions, incomingTransactions, transactionKey)
     stats.transactions = { added: txMerge.added, skipped: txMerge.skipped }
 
+    // Ook de batch zelf wijst naar een transactie: zijn uitbetaling. Zonder
+    // dit herkent "uitbetaling loskoppelen" de batch niet meer.
+    for (const batch of newBatches) {
+      if (batch.paidTransactionId == null) continue
+      await db.claimBatches.update(batchIdMap.get(batch.id), {
+        paidTransactionId: txMerge.idMap.get(batch.paidTransactionId) ?? null,
+      })
+    }
+
     // Nu pas: de nieuwe bonnen aan hun (mogelijk hernummerde) transactie hangen
     // en hun regels opnieuw platslaan. `receiptItems` uit de backup zelf gooien
     // we weg — afleiden uit `items` kan niet uit de pas lopen.

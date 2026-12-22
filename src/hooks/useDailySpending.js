@@ -3,14 +3,15 @@ import { db } from '../db/db'
 import { countsInTotals } from '../utils/claims'
 import { useCategories } from './useCategories'
 import { useToday } from './useToday'
-import { dagStatistiek } from '../utils/chartMath'
+import { dagBijdrage, dagStatistiek, uitgavenPerDag } from '../utils/chartMath'
 
 export async function setDailyIncludeVoorschot(value) {
   await db.settings.put({ key: 'dailyIncludeVoorschot', value })
 }
 
 export function useDailySpending(year, month) {
-  const { catMap, loading } = useCategories()
+  const { catMap, loading, getByRole } = useCategories()
+  const transferKey = getByRole('transfer')?.key ?? null
   const today = useToday()
 
   return useLiveQuery(async () => {
@@ -27,20 +28,15 @@ export function useDailySpending(year, month) {
       ? today.day
       : daysInMonth
 
-    const daily = Array(daysInMonth + 1).fill(0)
-    for (const tx of txs) {
-      if (tx.type !== 'debit') continue
-      const catType = catMap[tx.category]?.type
-      if (catType !== 'expense' && !(includeVoorschot && tx.category === 'voorschot')) continue
-      const day = parseInt(tx.date.slice(8, 10), 10)
-      if (day >= 1 && day <= daysInMonth) daily[day] += tx.amount
-    }
+    // Netto: een retour of deeldeclaratie gaat eraf, net als op het dashboard.
+    const opties = { metVoorschot: includeVoorschot }
+    const daily = uitgavenPerDag(txs, daysInMonth, catMap, transferKey, opties)
 
     // Gemiddelde per KALENDERdag (ook dagen zonder uitgave): dat is ook wat
     // de stippellijn in de grafiek toont. Piekdag is null in een lege maand.
-    const { total, average, piekDag, piekBedrag } = dagStatistiek(daily.slice(1), todayDay)
-    const totalTransactions = txs.filter(t => t.type === 'debit' && (catMap[t.category]?.type === 'expense' || (includeVoorschot && t.category === 'voorschot'))).length
+    const { total, average, piekDag, piekBedrag } = dagStatistiek(daily, todayDay)
+    const totalTransactions = txs.filter(t => dagBijdrage(t, catMap, transferKey, opties) != null).length
 
-    return { daily: daily.slice(1), daysInMonth, todayDay, average, total, piekDag, piekBedrag, includeVoorschot, totalTransactions }
-  }, [year, month, catMap, loading, today.iso])
+    return { daily, daysInMonth, todayDay, average, total, piekDag, piekBedrag, includeVoorschot, totalTransactions }
+  }, [year, month, catMap, transferKey, loading, today.iso])
 }

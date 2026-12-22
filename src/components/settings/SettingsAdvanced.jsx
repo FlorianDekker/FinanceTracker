@@ -1,5 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/db'
+import { parseBalanceInput } from '../../utils/balance'
 import { SALARY_THRESHOLD } from '../../utils/categorizer'
 
 /**
@@ -18,8 +19,8 @@ export function SettingsAdvanced() {
 
   // Bijschrijvingen vanaf dit bedrag gelden bij het importeren als inkomen.
   async function saveSalaryThreshold(value) {
-    const val = Math.round(parseFloat(String(value).replace(',', '.')))
-    if (!Number.isFinite(val) || val <= 0) return
+    const val = Math.round(parseBalanceInput(value) ?? 0)
+    if (val <= 0) return
     await db.settings.put({ key: 'salaryThreshold', value: val })
   }
 

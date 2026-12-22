@@ -1,6 +1,7 @@
 import { Suspense, lazy, useState } from 'react'
 import { Sheet } from '../ui/Sheet'
 import { euro, fmtDate } from '../../utils/formatters'
+import { parseBalanceInput } from '../../utils/balance'
 import { RECEIPT_GROUPS, groupColor, groupIcon, groupLabel } from '../../utils/receipts/groups'
 import { netItems } from '../../utils/receipts/discounts'
 import {
@@ -218,7 +219,7 @@ function RegelForm({ item, onSave, onCancel, onDelete }) {
             ...item,
             name,
             qty: Number(String(qty).replace(',', '.')) || 1,
-            price: price === '' ? null : Number(String(price).replace(',', '.')),
+            price: parseBalanceInput(price),
             unitPrice: null,
           })}
           className="flex-1 btn-accent rounded-xl py-2 text-sm"

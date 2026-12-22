@@ -119,5 +119,36 @@ await t('alles in dezelfde maand is (nog) niet terugkerend', async () => {
   assert.notEqual(p?.source, 'recurring')
 })
 
+/* ── terugkerend: de laatste keuze wint ───────────────────────────── */
+
+const sport = (category, date, van, type = 'debit') => ({
+  merchant: 'Sportclub Fictief', category, subcategory: '', amount: 25, type, date,
+  ...(van ? { _originalCategory: van } : {}),
+})
+
+await t('na correcties wint de nieuwe categorie, niet de oudste', async () => {
+  await leeg()
+  await L.bulkRecordEvents([sport('hobbys', '2026-01-03'), sport('hobbys', '2026-02-03')])
+  await L.bulkRecordEvents([sport('abonnementen', '2026-03-03', 'hobbys'), sport('abonnementen', '2026-04-03', 'hobbys')])
+  const p = await L.predictCategory('Sportclub Fictief', 25, 'debit', '')
+  assert.equal(p.cat, 'abonnementen')
+  assert.equal(p.source, 'recurring')
+})
+
+await t('één correctie haalt de zekerheid van de oude categorie weg', async () => {
+  await leeg()
+  await L.bulkRecordEvents([sport('hobbys', '2026-01-03'), sport('hobbys', '2026-02-03')])
+  await L.bulkRecordEvents([sport('abonnementen', '2026-03-03', 'hobbys')])
+  const p = await L.predictCategory('Sportclub Fictief', 25, 'debit', '')
+  assert.notEqual(p.source, 'recurring')
+  assert.ok(p.confidence < 0.98)
+})
+
+await t('terugbetalingen maken een afschrijving niet terugkerend', async () => {
+  await leeg()
+  await L.bulkRecordEvents([sport('hobbys', '2026-01-03', null, 'credit'), sport('hobbys', '2026-02-03', null, 'credit')])
+  assert.notEqual((await L.predictCategory('Sportclub Fictief', 25, 'debit', '')).source, 'recurring')
+})
+
 console.log(`\n${pass} geslaagd, ${fail} mislukt`)
 process.exit(fail ? 1 : 0)

@@ -716,5 +716,15 @@ await t('paidAt is de datum van de bijschrijving, niet het moment van afronden',
   assert.equal(C.averageLeadDays([tx], [batch]), 10, '1 → 11 september')
 })
 
+await t('een eerder afgekeurd item in een ingediende batch blijft afgekeurd', async () => {
+  const a = await db.transactions.add(claim('Fictief betaald', 40, '2026-07-01'))
+  const b = await db.transactions.add(claim('Fictief afgekeurd', 25, '2026-07-02'))
+  const id = await CL.submitClaimBatch({ name: 'Fictief juli', transactionIds: [a, b] })
+  await db.transactions.update(b, { claimStatus: 'rejected' })
+  const p = await db.transactions.add({ date: '2026-07-20', amount: 40, type: 'credit', category: 'salaris', subcategory: '', note: 'Werk' })
+  assert.deepEqual(await CL.closeBatchWithPayout({ batchId: id, transactionId: p }), { paid: 1, rejected: 0, deferred: 0 })
+  assert.equal((await db.transactions.get(b)).claimStatus, 'rejected')
+})
+
 console.log(`\n${pass} ok, ${fail} fout`)
 process.exit(fail ? 1 : 0)
