@@ -101,6 +101,7 @@ export async function scenarioReceipts({ page, OUT, logs, BASE, DATA }) {
       const touch = () => new Touch({ identifier: 1, target: el, clientX: x, clientY: y })
       el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [touch()], targetTouches: [touch()], changedTouches: [touch()] }))
       el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [touch()] }))
+      el.click()   // een echte tik eindigt met een klik; de rijen openen daarop
     }, handle)
     await handle.dispose()
   }
@@ -200,7 +201,12 @@ export async function scenarioReceipts({ page, OUT, logs, BASE, DATA }) {
     await sleep(1200)
     const sB = await shot('stuk-klaar')
     await page.locator('button', { hasText: 'Opslaan en uitlezen' }).click()
-    await page.waitForSelector('text=Koppel aan transactie', { timeout: 30000 })
+    // Er is precies één passende transactie, dus de app koppelt de bon zelf. Los
+    // halen, zodat H4 het koppelen met de hand kan testen.
+    await page.waitForSelector('text=Gekoppeld aan een transactie', { timeout: 30000 })
+    const autoGekoppeld = (await page.evaluate(DUMP_BON)).receipts[0]?.transactionId != null
+    await top().locator('button', { hasText: /^Ontkoppelen$/ }).click()
+    await page.waitForSelector('text=Koppel aan transactie', { timeout: 10000 })
     await sleep(600)
 
     const viewer = (await top().innerText()).replace(/\n+/g, ' | ')
@@ -208,7 +214,7 @@ export async function scenarioReceipts({ page, OUT, logs, BASE, DATA }) {
     const bon = dump.receipts[0]
     const sC = await shot('viewer-uitgelezen')
     stap('H3', 'bon uit bestand uitgelezen: 2 regels en totaal €3,24',
-      dump.receipts.length === 1 && bon.total === 3.24 && bon.date === '2026-02-11' && bon.merchant === 'Lidl'
+      autoGekoppeld && dump.receipts.length === 1 && bon.total === 3.24 && bon.date === '2026-02-11' && bon.merchant === 'Lidl'
       && bon.merchantKey === 'lidl'
       && bon.items.length === 2 && bon.status === 'extracted' && bon.pages === 1 && bon.heeftThumb
       && dump.receiptItems.length === 2 && /Chips Great Britain/.test(viewer) && /Zakdoekjes balsem/.test(viewer)

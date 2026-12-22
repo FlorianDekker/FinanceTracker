@@ -251,6 +251,7 @@ async function touchTap(page, locator) {
     const touch = () => new Touch({ identifier: 1, target: el, clientX: x, clientY: y })
     el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [touch()], targetTouches: [touch()], changedTouches: [touch()] }))
     el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [touch()] }))
+    el.click()   // een echte tik eindigt met een klik; de rijen openen daarop
   }, handle)
   await handle.dispose()
 }
