@@ -258,6 +258,19 @@ t('suggestMapping herkent kolommen uit een kopregel', () => {
   assert.deepEqual(m.descriptionCols, [1])
 })
 
+t('Debet/Credit in de Af/Bij-kolom wordt zonder ingrijpen goed gelezen', () => {
+  const csv = (a, b) => `Boekdatum;Omschrijving;Debet/Credit;Bedrag\n02-09-2026;Fictief A;${a};23,45\n03-09-2026;Fictief B;${b};10,00`
+  const types = (tekst, extra = {}) => {
+    const rijen = tekst.split('\n').map(r => r.split(';'))
+    return P.parseGenericCsv(tekst, { ...P.suggestMapping(rijen[0], rijen[1]), ...extra }).transactions.map(x => x.type)
+  }
+  assert.deepEqual(types(csv('Debet', 'Credit')), ['debit', 'credit'])
+  assert.deepEqual(types(csv('Credit', 'Debet')), ['credit', 'debit'], 'ook als de eerste regel een bijschrijving is')
+  assert.deepEqual(types(csv('D', 'C')), ['debit', 'credit'])
+  assert.deepEqual(types(csv('Uitgave', 'Debet'), { debitValue: 'Uitgave' }), ['debit', 'credit'], 'een eigen waarde blijft letterlijk')
+  assert.deepEqual(types(csv('Credit', 'Debet'), { debitValue: 'Credit' }), ['debit', 'credit'], 'omgekeerde kolom blijft kunnen')
+})
+
 t('suggestMapping op een ING-kopregel', () => {
   const kop = ['Datum', 'Naam / Omschrijving', 'Rekening', 'Tegenrekening', 'Code', 'Af Bij', 'Bedrag (EUR)', 'Mutatiesoort', 'Mededelingen']
   const m = P.suggestMapping(kop, ['20260902', 'Bakkerij Zon', 'NL01INGB0001234567', '', 'BA', 'Af', '12,45', 'Betaalautomaat', ''])

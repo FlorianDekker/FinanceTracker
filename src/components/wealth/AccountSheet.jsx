@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Sheet } from '../ui/Sheet'
 import { BedragVeld, DatumVeld, Foutmelding, Pillen, SheetVoet, TekstVeld } from './Fields'
-import { ACCOUNT_KINDS, isBankImportSource, maskAccount } from '../../utils/wealth/accounts'
+import { ACCOUNT_KINDS, isBankImportSource, isOuderSaldo, maskAccount } from '../../utils/wealth/accounts'
 import { parseBalanceInput } from '../../utils/balance'
 import { euro, fmtDate, today } from '../../utils/formatters'
 import { addAccount, archiveAccount, deleteAccount, setAccountBalance, updateAccount } from '../../hooks/useWealth'
@@ -18,8 +18,10 @@ export function AccountSheet({ account = null, onClose }) {
   const [naam, setNaam] = useState(account?.name ?? '')
   const [soort, setSoort] = useState(account?.kind ?? 'spaar')
   const [saldo, setSaldo] = useState(account?.balance != null && !uitImport ? String(account.balance).replace('.', ',') : '')
-  const [datum, setDatum] = useState(today())
+  const [beginDatum] = useState(today)
+  const [datum, setDatum] = useState(beginDatum)
   const [fout, setFout] = useState('')
+  const ouder = !nieuw && !!datum && isOuderSaldo(account, datum, today())
 
   async function bewaar() {
     try {
@@ -29,7 +31,7 @@ export function AccountSheet({ account = null, onClose }) {
       } else {
         await updateAccount(account.key, { name: naam.trim() || account.name, kind: soort })
         const bedrag = parseBalanceInput(saldo)
-        if (!uitImport && bedrag != null && bedrag !== account.balance) {
+        if (!uitImport && bedrag != null && datum && (bedrag !== account.balance || datum !== beginDatum)) {
           await setAccountBalance(account.key, bedrag, datum)
         }
       }
@@ -74,7 +76,9 @@ export function AccountSheet({ account = null, onClose }) {
         ) : (
           <>
             <BedragVeld label={nieuw ? 'Saldo' : 'Nieuw saldo'} value={saldo} onChange={setSaldo} />
-            <DatumVeld label="Per datum" value={datum} onChange={setDatum} hint="Hiermee groeit het verloop van je vermogen." />
+            <DatumVeld label="Per datum" value={datum} onChange={setDatum} hint={ouder
+              ? `Ouder dan je laatste stand (${fmtDate(account.balanceAt)}): dit vult alleen het verloop aan. Je huidige saldo blijft ${euro(account.balance ?? 0)}.`
+              : 'Hiermee groeit het verloop van je vermogen.'} />
           </>
         )}
 

@@ -205,11 +205,11 @@ export async function scenarioE({ page, cdp, OUT, logs, DUMP, dialogs, ensureMon
     const tekst = (await top().innerText()).replace(/\n+/g, ' | ').slice(0, 200)
     const s = await shot('verwacht-sheet')
     await sluitAlles()
-    // Het bedrag en het aantal openstaande posten zijn het punt van deze sheet.
+    // De maand is voorbij: het totaal is 0, de ontbrekende post staat er nog wel bij.
     // Het aantal reeds betaalde posten staat niet vast: welke categorieen als
     // vaste last gelden is instelbaar (isFixed), dus dat aantal mag groeien.
-    const ok = /€815,87/.test(tekst) && /NOG NIET BETAALD \(1\)/i.test(tekst) && /BETAALD \(\d+\)/i.test(tekst)
-    stap('E3', 'details › toont dezelfde ExpectedSheet als ronde 3', ok && errsSinds(i).length === 0,
+    const ok = /LASTEN \| €0,00 \|/i.test(tekst) && /€815,87/.test(tekst) && /NIET TERUGGEVONDEN IN DEZE MAAND \(1\)/i.test(tekst) && /BETAALD \(\d+\)/i.test(tekst)
+    stap('E3', 'details › in een voorbije maand: niets meer verwacht, wel wat ontbrak', ok && errsSinds(i).length === 0,
       `"${tekst}"; errors=${errsSinds(i).length}`, s)
   }
 

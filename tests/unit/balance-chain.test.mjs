@@ -135,7 +135,8 @@ t('verweesde verwijzingen: bon, vakantie, Splitser-regel, batch', () => {
 
 t('ingediende batch met een verouderd totaal', () => {
   const r = healthCheck({
-    transactions: [tx(1, { claimStatus: 'submitted', claimBatchId: 1, amount: 25 }), tx(2, { claimStatus: 'rejected', claimBatchId: 1, amount: 10 })],
+    transactions: [tx(1, { claimStatus: 'submitted', claimBatchId: 1, amount: 25 }), tx(2, { claimStatus: 'rejected', claimBatchId: 1, amount: 10 }),
+      tx(3, { claimStatus: 'payout', claimBatchId: 2, type: 'credit' })],
     categories: cats,
     claimBatches: [{ id: 1, status: 'submitted', expectedTotal: 35 }, { id: 2, status: 'closed', expectedTotal: 999 }],
   })
@@ -151,6 +152,17 @@ t('mogelijk dubbel: alleen als er een regel zonder banksaldo bij zit', () => {
   assert.deepEqual(sleutels(r), ['dubbel'])
   assert.equal(r[0].count, 1)
   assert.deepEqual(r[0].txIds, [1, 2])
+})
+
+t('afgehandelde declaratie zonder uitbetaling, en een uitbetaling op Af', () => {
+  const item = tx(1, { claimStatus: 'paid', claimBatchId: 1 })
+  const batch = { id: 1, status: 'closed', expectedTotal: 10, paidTransactionId: 2 }
+  const r = healthCheck({ transactions: [item], categories: cats, claimBatches: [batch] })
+  assert.deepEqual(sleutels(r), ['batch-betaling'])
+  assert.deepEqual([r[0].count, r[0].txIds], [1, [1]])
+  const goed = tx(2, { claimStatus: 'payout', claimBatchId: 1, type: 'credit' })
+  assert.deepEqual(healthCheck({ transactions: [item, goed], categories: cats, claimBatches: [batch] }), [])
+  assert.deepEqual(sleutels(healthCheck({ transactions: [item, { ...goed, type: 'debit' }], categories: cats, claimBatches: [batch] })), ['uitbetaling-af'])
 })
 
 console.log(`\n${pass} ok, ${fail} fout`)

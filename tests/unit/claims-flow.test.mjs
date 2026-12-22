@@ -726,5 +726,38 @@ await t('een eerder afgekeurd item in een ingediende batch blijft afgekeurd', as
   assert.equal((await db.transactions.get(b)).claimStatus, 'rejected')
 })
 
+await t('uitbetaling verwijderen heropent de batch, herstellen sluit hem weer precies zo', async () => {
+  const { deleteTransaction, bulkDeleteTransactions, restoreTransaction, restoreTransactions, reopenedBatchLabel } = await import(`${SRC}/hooks/useTransactions.js`)
+  const a = await db.transactions.add(claim('Fictief trein', 40, '2026-11-01'))
+  const b = await db.transactions.add(claim('Fictief lunch', 25, '2026-11-02'))
+  const id = await CL.submitClaimBatch({ name: 'Fictief november', transactionIds: [a, b] })
+  const p = await db.transactions.add({ date: '2026-11-20', amount: 40, type: 'credit', category: 'salaris', subcategory: '', note: 'Werk' })
+  await CL.closeBatchWithPayout({ batchId: id, transactionId: p, rejections: [{ tx: await db.transactions.get(b), category: 'boodschappen', subcategory: '' }] })
+  const rijen = async () => [await db.claimBatches.get(id), ...(await db.transactions.bulkGet([a, b, p]))]
+  const voor = await rijen()
+  const statussen = async () => (await db.transactions.bulkGet([a, b])).map(x => x.claimStatus)
+
+  const weg = await deleteTransaction(p)
+  let batch = await db.claimBatches.get(id)
+  assert.deepEqual([batch.status, batch.paidTransactionId], ['submitted', null])
+  assert.deepEqual(await statussen(), ['submitted', 'submitted'])
+  assert.match(reopenedBatchLabel([weg]), /Fictief november/)
+  await restoreTransaction(weg)
+  assert.deepEqual(await rijen(), voor, 'undo zet alles exact terug, zonder hulpvelden')
+
+  // Alles tegelijk verwijderen en herstellen.
+  const alles = await bulkDeleteTransactions([a, b, p])
+  await restoreTransactions(alles)
+  assert.deepEqual(await rijen(), voor)
+
+  // Batch intussen ontbonden: de uitbetaling komt terug als gewone bijschrijving.
+  const weer = await deleteTransaction(p)
+  await CL.dissolveClaimBatch(id)
+  await restoreTransaction(weer)
+  const terug = await db.transactions.get(p)
+  assert.deepEqual([terug.claimStatus, terug.claimBatchId], [null, null])
+  assert.equal(C.countsInTotals(terug), true)
+})
+
 console.log(`\n${pass} ok, ${fail} fout`)
 process.exit(fail ? 1 : 0)

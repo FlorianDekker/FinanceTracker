@@ -116,5 +116,32 @@ await t('rekening verwijderen neemt het verloop mee', async () => {
   assert.equal(await db.accountSnapshots.where('accountKey').equals(spaarKey).count(), 0)
 })
 
+await t('een saldo van vóór de laatste stand vult alleen het verloop aan', async () => {
+  const key = await W.addAccount({ name: 'Fictief sparen', balance: 5000, balanceAt: '2026-09-01' })
+  await W.setAccountBalance(key, 3000, '2026-06-01')
+  await W.initWealth()   // scherm opnieuw openen
+  const a = await db.accounts.get(key)
+  assert.deepEqual([a.balance, a.balanceAt], [5000, '2026-09-01'])
+  const per = Object.fromEntries((await db.accountSnapshots.where('accountKey').equals(key).toArray()).map(s => [s.date, s.balance]))
+  assert.deepEqual(per, { '2026-06-01': 3000, '2026-09-01': 5000, [today()]: 5000 })
+})
+
+await t('een nieuwere stand met een datum vóór vandaag werkt de automatische metingen erna bij', async () => {
+  const key = await W.addAccount({ name: 'Fictief sparen 2', balance: 5000, balanceAt: '2026-09-01' })
+  await W.upsertSnapshot(key, '2026-09-20', 5000)   // automatisch meetpunt
+  await W.upsertSnapshot(key, '2026-09-21', 4000)   // ander bedrag: niet van ons
+  await W.setAccountBalance(key, 5600, '2026-09-10')
+  const a = await db.accounts.get(key)
+  assert.deepEqual([a.balance, a.balanceAt], [5600, '2026-09-10'])
+  const per = Object.fromEntries((await db.accountSnapshots.where('accountKey').equals(key).toArray()).map(s => [s.date, s.balance]))
+  assert.deepEqual(per, { '2026-09-01': 5000, '2026-09-10': 5600, '2026-09-20': 5600, '2026-09-21': 4000 })
+})
+
+await t('een saldo van vandaag wint van een laatste stand in de toekomst', async () => {
+  const key = await W.addAccount({ name: 'Fictief sparen 3', balance: 100, balanceAt: '2999-01-01' })
+  await W.setAccountBalance(key, 250)
+  assert.equal((await db.accounts.get(key)).balance, 250)
+})
+
 console.log(`\n${pass} ok, ${fail} fout`)
 process.exit(fail ? 1 : 0)

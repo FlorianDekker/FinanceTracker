@@ -1,8 +1,8 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
-import { claimStatusOf, isPartialClaim } from '../utils/claims'
+import { claimStatusOf, isPartialClaim, isPayout } from '../utils/claims'
 import { recordEvent } from '../utils/merchantLearning'
-import { refreshBatchTotals } from './useClaims'
+import { batchItemsQuery, refreshBatchTotals, reopenClaimBatch } from './useClaims'
 import { forgetTripItemLinks, restoreTripItemLinks } from './useTrips'
 
 export function useTransactions(year, month) {
@@ -39,10 +39,15 @@ export async function updateTransaction(id, changes) {
  *    in het teruggegeven object (`TRIP_LINKS_FIELD`) zodat de undo ze   *
  *    terugzet. Dat veld komt nooit in de database.                      *
  *  - Een ingediende batch rekent zijn verwachte totaal opnieuw uit.     *
+ *                                                                       *
+ * Is het de uitbetaling van een afgehandelde declaratiebatch, dan is er *
+ * geen betaling meer: de batch gaat weer open (items op Ingediend). Hoe *
+ * hij was gaat mee in `PAYOUT_BATCH_FIELD`, zodat de undo hem weer sluit.*
  * ------------------------------------------------------------------ */
 
 // Alleen in het undo-object, nooit in de database.
 export const TRIP_LINKS_FIELD = 'tripItemLinks'
+export const PAYOUT_BATCH_FIELD = 'payoutBatch'
 
 const DELETE_SCOPE = () => [db.transactions, db.receipts, db.receiptItems, db.tripItems, db.claimBatches]
 
@@ -51,10 +56,59 @@ function withTripLinks(tx, links) {
   return ids?.length ? { ...tx, [TRIP_LINKS_FIELD]: ids } : tx
 }
 
-function withoutTripLinks(tx) {
-  if (!tx || !(TRIP_LINKS_FIELD in tx)) return tx
-  const { [TRIP_LINKS_FIELD]: _weg, ...rij } = tx
+function withoutUndoFields(tx) {
+  const { [TRIP_LINKS_FIELD]: _links, [PAYOUT_BATCH_FIELD]: _batch, ...rij } = tx
   return rij
+}
+
+/**
+ * Heropent de afgehandelde batch waarvan deze transactie de uitbetaling is.
+ * Aanroepen vóór het verwijderen.
+ * @returns { batch, statussen: [[id, claimStatus]] } hoe het was, of null
+ */
+async function reopenBatchOfPayout(tx) {
+  if (!isPayout(tx) || tx.claimBatchId == null) return null
+  const batch = await db.claimBatches.get(tx.claimBatchId)
+  if (batch?.status !== 'closed' || batch.paidTransactionId !== tx.id) return null
+  const statussen = (await batchItemsQuery(batch.id)).map(item => [item.id, item.claimStatus])
+  await reopenClaimBatch(batch.id)
+  return { batch, statussen }
+}
+
+/**
+ * Het omgekeerde, na het terugzetten van de uitbetaling. Is de batch intussen
+ * weg of anders afgehandeld, dan komt de uitbetaling terug als gewone
+ * bijschrijving: anders zou hij nergens meetellen.
+ */
+async function recloseBatchOfPayout(tx) {
+  const vorige = tx[PAYOUT_BATCH_FIELD]
+  if (!vorige) return
+  const { batch, statussen } = vorige
+  const nu = await db.claimBatches.get(batch.id)
+  const andere = await db.transactions.where('claimStatus').equals('payout')
+    .filter(p => p.claimBatchId === batch.id && p.id !== tx.id).first()
+  if (nu?.status !== 'submitted' || andere) {
+    await db.transactions.update(tx.id, { claimStatus: null, claimBatchId: null })
+    return
+  }
+  for (const [id, claimStatus] of statussen) {
+    const item = await db.transactions.get(id)
+    if (item?.claimBatchId === batch.id) await db.transactions.update(id, { claimStatus })
+  }
+  await db.claimBatches.update(batch.id, {
+    status: 'closed',
+    expectedTotal: batch.expectedTotal,
+    paidTransactionId: tx.id,
+    paidAmount: batch.paidAmount,
+    paidAt: batch.paidAt,
+  })
+}
+
+/** Tekst voor de undo-toast als er een declaratie weer openging. */
+export function reopenedBatchLabel(txs) {
+  const namen = (txs ?? []).map(tx => tx?.[PAYOUT_BATCH_FIELD]?.batch.name).filter(Boolean)
+  if (!namen.length) return ''
+  return namen.length === 1 ? ` · "${namen[0]}" wacht weer op betaling` : ` · ${namen.length} declaraties wachten weer op betaling`
 }
 
 // Zelfde statusbepaling als (niet-geëxporteerd) statusVoor() in useReceipts.js:
@@ -89,9 +143,11 @@ export async function deleteTransaction(id) {
     if (!tx) return null
     await unlinkReceiptFor(tx)
     const links = await forgetTripItemLinks([id])
+    const payoutBatch = await reopenBatchOfPayout(tx)
     await db.transactions.delete(id)
     await refreshBatchTotals([tx.claimBatchId])
-    return withTripLinks(tx, links)
+    const rij = withTripLinks(tx, links)
+    return payoutBatch ? { ...rij, [PAYOUT_BATCH_FIELD]: payoutBatch } : rij
   })
 }
 
@@ -107,9 +163,17 @@ export async function bulkDeleteTransactions(ids) {
     const txs = (await db.transactions.bulkGet(ids)).filter(Boolean)
     for (const tx of txs) await unlinkReceiptFor(tx)
     const links = await forgetTripItemLinks(txs.map(tx => tx.id))
+    const batches = new Map()
+    for (const tx of txs) {
+      const payoutBatch = await reopenBatchOfPayout(tx)
+      if (payoutBatch) batches.set(tx.id, payoutBatch)
+    }
     if (txs.length) await db.transactions.bulkDelete(txs.map(tx => tx.id))
     await refreshBatchTotals(txs.map(tx => tx.claimBatchId))
-    return txs.map(tx => withTripLinks(tx, links))
+    return txs.map(tx => {
+      const rij = withTripLinks(tx, links)
+      return batches.has(tx.id) ? { ...rij, [PAYOUT_BATCH_FIELD]: batches.get(tx.id) } : rij
+    })
   })
 }
 
@@ -117,9 +181,10 @@ export async function bulkDeleteTransactions(ids) {
 export async function restoreTransactions(txs) {
   if (!txs?.length) return
   await db.transaction('rw', DELETE_SCOPE(), async () => {
-    await db.transactions.bulkPut(txs.map(withoutTripLinks))
+    await db.transactions.bulkPut(txs.map(withoutUndoFields))
     for (const tx of txs) await relinkReceiptFor(tx)
     await restoreTripItemLinks(txs.map(tx => ({ txId: tx.id, itemIds: tx[TRIP_LINKS_FIELD] ?? [] })))
+    for (const tx of txs) await recloseBatchOfPayout(tx)
     await refreshBatchTotals(txs.map(tx => tx.claimBatchId))
   })
 }

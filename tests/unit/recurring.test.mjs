@@ -232,4 +232,18 @@ ok('mediaan: oneven het middelste, even het gemiddelde van de twee middelste')
   ok('sortering op maandbedrag en labels uit de categorielijst')
 }
 
+{
+  const { vasteLastenTotalen } = await import(`${SRC}/utils/recurring.js`)
+  const txs = [
+    tx('2026-01-15', 10, { note: 'Spotify' }), tx('2026-02-15', 10, { note: 'Spotify' }),
+    tx('2026-01-10', 25, { note: 'Sportclub' }), tx('2026-02-10', 25, { note: 'Sportclub' }), tx('2026-03-10', 25, { note: 'Sportclub' }),
+  ]
+  const posten = detecteerVasteLasten(txs, { maand: '2026-03', today: '2026-04-20' })
+  const dicht = vasteLastenTotalen(posten, { afgesloten: true })
+  assert.equal(dicht.openTotaal, 0, 'een voorbije maand verwacht niets meer')
+  assert.equal(dicht.open.length, 1, 'wel zichtbaar wat niet langskwam')
+  assert.equal(vasteLastenTotalen(posten).openTotaal, 10, 'lopende maand ongewijzigd')
+  ok('afgesloten maand: niets meer te verwachten')
+}
+
 console.log(`\n${n} checks`)

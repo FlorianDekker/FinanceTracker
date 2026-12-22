@@ -140,5 +140,23 @@ t('per subcategorie: retour gaat van de juiste subcategorie en maand af', () => 
   assert.deepEqual(r, { _none: [0, 8], ah: [30, 0], lidl: [0, 0] })
 })
 
+t('subcategorieverdeling is netto en telt op tot het dashboardbedrag', () => {
+  const cat = { key: 'boodschappen', subs: [{ key: 'ah', label: 'AH' }, { key: 'markt', label: 'Markt' }, { key: 'lidl', label: 'Lidl' }] }
+  const txs = [
+    tx('2026-05-01', 100, { subcategory: 'ah' }),
+    tx('2026-05-02', 30, { subcategory: 'ah', type: 'credit' }),                             // retour
+    tx('2026-05-03', 20, { subcategory: 'ah', type: 'credit', claimStatus: 'submitted' }),   // deeldeclaratie
+    tx('2026-05-04', 5, { subcategory: 'markt' }),
+    tx('2026-05-05', 15, { subcategory: 'markt', type: 'credit' }),                          // per saldo tegoed
+    tx('2026-05-06', 8, { subcategory: 'verwijderd' }),
+    tx('2026-05-07', 40, { subcategory: 'lidl', claimStatus: 'open' }),                      // telt niet mee
+    tx('2026-05-08', 77, { category: 'kleding' }),
+  ]
+  const r = M.subcategorieVerdeling(txs, cat, catMap, null)
+  assert.deepEqual(r.subs, [{ key: 'ah', label: 'AH', amount: 50 }, { key: '_none', label: 'Overig', amount: 8 }])
+  assert.deepEqual(r.tegoeden, [{ key: 'markt', label: 'Markt', amount: -10 }])
+  assert.equal(r.total, 48)
+})
+
 console.log(`\n${pass} ok, ${fail} fout`)
 process.exit(fail ? 1 : 0)

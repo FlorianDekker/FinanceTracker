@@ -124,6 +124,7 @@ export function suggestMapping(headerRow = [], sampleRow = []) {
 
   const sampleAmount = amountCol >= 0 ? String(sampleRow?.[amountCol] ?? '') : ''
   const hasSign = /[-+()]/.test(sampleAmount)
+  const sampleDC = debitCreditCol >= 0 ? String(sampleRow?.[debitCreditCol] ?? '').trim() : ''
   const signMode = debitCreditCol >= 0 && !hasSign ? 'debitCreditCol' : 'signed'
 
   return {
@@ -134,7 +135,7 @@ export function suggestMapping(headerRow = [], sampleRow = []) {
     amountCol: amountCol >= 0 ? amountCol : 1,
     signMode,
     debitCreditCol: debitCreditCol >= 0 ? debitCreditCol : undefined,
-    debitValue: 'Af',
+    debitValue: debitCreditFrom(sampleDC) === 'debit' ? sampleDC : 'Af',
     descriptionCols: descriptionCols.length ? descriptionCols : [],
     counterpartyCol: counterpartyCol >= 0 ? counterpartyCol : undefined,
   }
